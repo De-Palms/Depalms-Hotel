@@ -58,6 +58,8 @@
     "GLOBALPAY_BASE_URL": "https://paygw.globalpay.com.ng/globalpay-paymentgateway/api",
     "RESEND_FROM_EMAIL": "De Palms Hotel <bookings@depalmshotel.com>",
     "RESEND_TEMPLATE_CONFIRMED": "05daabe2-efcd-46d7-91b5-ed444bf68f25",
-    "RECEPTION_EMAIL": "depalmshotelphc@gmail.com"
+    "RECEPTION_EMAIL": "frontdesk@depalmshotel.com",
+    "VAPID_PUBLIC_KEY": "BDuDNHQG3xIlYye-B5y__Jrd9-5NYR1FqNZFfxam4vDUJg45NfKSjuMmDCfxzpwGp8_anRnPL9YW_EuFrumGdi4",
+    "VAPID_SUBJECT": "mailto:frontdesk@depalmshotel.com"
   }
 }

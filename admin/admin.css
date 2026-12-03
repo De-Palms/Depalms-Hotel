@@ -596,9 +596,35 @@ textarea {
   color: var(--danger);
 }
 
+/* ─── Staff & Multi-Room Rows ────────────────────────────────── */
+
+.staff-layout {
+  display: grid;
+  grid-template-columns: 380px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.manual-room-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.manual-room-row {
+  display: grid;
+  grid-template-columns: 1fr 78px auto;
+  gap: 8px;
+  align-items: center;
+}
+
 @media (max-width: 900px) {
   .kpi-strip {
     grid-template-columns: repeat(2, 1fr);
+  }
+
+  .staff-layout {
+    grid-template-columns: 1fr;
   }
 }
 

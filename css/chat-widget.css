@@ -1085,6 +1085,19 @@
   gap: 8px;
 }
 
+.dp-fallback-room-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dp-fallback-room-row {
+  display: grid;
+  grid-template-columns: 1fr 60px auto;
+  gap: 6px;
+  align-items: center;
+}
+
 .dp-fallback-field label {
   display: block;
   font: 600 0.52rem var(--mono, 'DM Mono', monospace);

@@ -5,7 +5,9 @@
   let currentUser = null;
   let isBootstrapMode = false;
   let reservationsList = [];
+  let bookableRoomsList = [];
   let roomPricesList = [];
+  let staffList = [];
   let notificationsList = [];
   let lastSeenNotifId = null;
   let soundEnabled = localStorage.getItem('dp_admin_sound') === '1';
@@ -228,6 +230,23 @@
     document.getElementById('auth-screen').hidden = true;
     document.getElementById('app-shell').hidden = false;
     document.getElementById('staff-identity').textContent = `${currentUser.name} (${currentUser.role.toUpperCase()})`;
+
+    const isAdmin = currentUser?.role === 'admin';
+    ['nav-tab-pricing', 'nav-tab-staff', 'nav-tab-notifications'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.hidden = !isAdmin;
+    });
+    if (!isAdmin) {
+      ['tab-pricing', 'tab-staff', 'tab-notifications'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.hidden = true;
+      });
+      document.getElementById('tab-reservations').hidden = false;
+      document.querySelectorAll('.nav-tab').forEach((t) => t.classList.remove('is-active'));
+      const resTab = document.getElementById('nav-tab-reservations');
+      if (resTab) resTab.classList.add('is-active');
+    }
+
     updateAlertButtonUI();
     loadAllData();
     if (pollTimer) clearInterval(pollTimer);
@@ -236,12 +255,26 @@
 
   /* ─── Data Loading ──────────────────────────────────────── */
   async function loadAllData() {
-    await Promise.all([
+    const isAdmin = currentUser?.role === 'admin';
+    const tasks = [
       loadDashboard(),
       loadReservations(),
-      loadRoomPrices(),
+      loadBookableRooms(),
       loadNotifications(false),
-    ]);
+    ];
+    if (isAdmin) {
+      tasks.push(loadRoomPrices(), loadStaff());
+    }
+    await Promise.all(tasks);
+  }
+
+  async function loadBookableRooms() {
+    try {
+      const data = await api('/api/rooms');
+      bookableRoomsList = (data.rooms || []).filter((r) => r.isActive && r.maxBookableCapacity > 0);
+    } catch {
+      bookableRoomsList = [];
+    }
   }
 
   async function loadDashboard() {
@@ -530,13 +563,29 @@
   }
 
   /* ─── Manual Reservation Drawer ─────────────────────────── */
-  function openManualDrawer() {
-    const backdrop = document.getElementById('manual-backdrop');
-    const select = document.getElementById('m-cat');
-    const activeRooms = roomPricesList.filter((r) => r.isActive && r.maxBookableCapacity > 0);
-    select.innerHTML = activeRooms
+  function createManualRoomRowElement(removable = false) {
+    const row = document.createElement('div');
+    row.className = 'manual-room-row';
+    const options = bookableRoomsList
       .map((r) => `<option value="${esc(r.slug)}" data-rate="${r.effectiveRate}">${esc(r.name)} (${esc(r.formattedEffectiveRate)}/night)</option>`)
       .join('');
+    row.innerHTML = `
+      <select class="select" name="categorySlug" required>${options}</select>
+      <input class="input" name="quantity" type="number" min="1" max="16" value="1" required aria-label="Number of rooms">
+      ${removable ? '<button type="button" class="btn btn--outline btn--sm" data-remove-room-row aria-label="Remove room row">×</button>' : '<span></span>'}
+    `;
+    return row;
+  }
+
+  function resetManualRoomRows() {
+    const container = document.getElementById('manual-room-rows');
+    container.innerHTML = '';
+    container.appendChild(createManualRoomRowElement(false));
+  }
+
+  function openManualDrawer() {
+    const backdrop = document.getElementById('manual-backdrop');
+    resetManualRoomRows();
     document.getElementById('manual-error').hidden = true;
     updateManualQuotePreview();
     backdrop.hidden = false;
@@ -544,14 +593,11 @@
 
   function updateManualQuotePreview() {
     const box = document.getElementById('manual-quote-box');
-    const select = document.getElementById('m-cat');
-    const opt = select.options[select.selectedIndex];
-    const rate = Number(opt?.dataset?.rate || 0);
-    const qty = Math.max(1, Number(document.getElementById('m-qty').value || 1));
     const checkIn = document.getElementById('m-checkin').value;
     const checkOut = document.getElementById('m-checkout').value;
+    const rows = Array.from(document.querySelectorAll('#manual-room-rows .manual-room-row'));
 
-    if (!checkIn || !checkOut || !rate) {
+    if (!checkIn || !checkOut || rows.length === 0) {
       box.textContent = 'Select room category and check-in / check-out dates to see total.';
       return;
     }
@@ -562,10 +608,57 @@
       return;
     }
 
-    const total = rate * qty * nights;
+    let nightlySum = 0;
+    let totalRooms = 0;
+    for (const r of rows) {
+      const sel = r.querySelector('select[name="categorySlug"]');
+      const qtyInput = r.querySelector('input[name="quantity"]');
+      const opt = sel?.options[sel.selectedIndex];
+      const rate = Number(opt?.dataset?.rate || 0);
+      const qty = Math.max(1, Number(qtyInput?.value || 1));
+      nightlySum += rate * qty;
+      totalRooms += qty;
+    }
+
+    if (!nightlySum) {
+      box.textContent = 'Select room category and dates to see total.';
+      return;
+    }
+
+    const total = nightlySum * nights;
     const paid = Math.max(0, Number(document.getElementById('m-paid').value || 0));
     const bal = Math.max(0, total - paid);
-    box.textContent = `${nights} night(s) × ${qty} room(s) = Total ${formatNaira(total)} · Remaining Balance: ${formatNaira(bal)}`;
+    box.textContent = `${nights} night(s) · ${totalRooms} room(s) = Total ${formatNaira(total)} · Remaining Balance: ${formatNaira(bal)}`;
+  }
+
+  /* ─── Staff Management (Admin Only) ─────────────────────── */
+  async function loadStaff() {
+    if (currentUser?.role !== 'admin') return;
+    const data = await api('/api/admin/staff');
+    staffList = data.staff || [];
+    renderStaffTable();
+  }
+
+  function renderStaffTable() {
+    const tbody = document.getElementById('staff-tbody');
+    if (!tbody) return;
+    if (!staffList.length) {
+      tbody.innerHTML = '<tr><td colspan="5" style="padding:20px;text-align:center;color:var(--muted);">No staff accounts found.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = staffList
+      .map(
+        (u) => `
+          <tr>
+            <td><strong>${esc(u.name)}</strong></td>
+            <td class="mono">${esc(u.email)}</td>
+            <td>${u.role === 'admin' ? '<span class="badge badge--confirmed">ADMIN</span>' : '<span class="badge badge--pending">FRONT DESK</span>'}</td>
+            <td>${u.is_active ? '<span class="badge badge--confirmed">ACTIVE</span>' : '<span class="badge badge--muted">DISABLED</span>'}</td>
+            <td class="mono">${esc(u.created_at || '')}</td>
+          </tr>
+        `
+      )
+      .join('');
   }
 
   /* ─── Room Pricing Editor (Normal / Discount + Mini Deluxe) */
@@ -756,19 +849,18 @@
     document.getElementById('btn-enable-alerts').addEventListener('click', () => {
       enableSoundAndAlerts(cachedVapidKey);
     });
-    document.getElementById('btn-test-tone').addEventListener('click', () => {
-      playLoudAlertTone();
-      showSystemNotification('De Palms Test Alert', 'Loud tone and system notification check.', `test-${Date.now()}`);
-    });
 
     // Tabs
     document.querySelectorAll('.nav-tab').forEach((tab) => {
       tab.addEventListener('click', () => {
+        if (tab.hidden) return;
+        const target = tab.getAttribute('data-tab');
+        if (currentUser?.role !== 'admin' && target !== 'reservations') return;
         document.querySelectorAll('.nav-tab').forEach((t) => t.classList.remove('is-active'));
         tab.classList.add('is-active');
-        const target = tab.getAttribute('data-tab');
         document.getElementById('tab-reservations').hidden = target !== 'reservations';
         document.getElementById('tab-pricing').hidden = target !== 'pricing';
+        document.getElementById('tab-staff').hidden = target !== 'staff';
         document.getElementById('tab-notifications').hidden = target !== 'notifications';
       });
     });
@@ -805,7 +897,19 @@
     document.getElementById('manual-backdrop').addEventListener('click', (e) => {
       if (e.target.id === 'manual-backdrop') e.target.hidden = true;
     });
-    ['m-cat', 'm-qty', 'm-checkin', 'm-checkout', 'm-paid'].forEach((id) => {
+    document.getElementById('btn-add-manual-room').addEventListener('click', () => {
+      document.getElementById('manual-room-rows').appendChild(createManualRoomRowElement(true));
+      updateManualQuotePreview();
+    });
+    document.getElementById('manual-room-rows').addEventListener('click', (e) => {
+      const removeBtn = e.target.closest('[data-remove-room-row]');
+      if (!removeBtn) return;
+      removeBtn.closest('.manual-room-row')?.remove();
+      updateManualQuotePreview();
+    });
+    document.getElementById('manual-room-rows').addEventListener('change', updateManualQuotePreview);
+    document.getElementById('manual-room-rows').addEventListener('input', updateManualQuotePreview);
+    ['m-checkin', 'm-checkout', 'm-paid'].forEach((id) => {
       document.getElementById(id).addEventListener('change', updateManualQuotePreview);
       document.getElementById(id).addEventListener('input', updateManualQuotePreview);
     });
@@ -818,12 +922,16 @@
       submitBtn.disabled = true;
       submitBtn.textContent = 'Saving…';
 
+      const items = Array.from(document.querySelectorAll('#manual-room-rows .manual-room-row')).map((row) => ({
+        categorySlug: row.querySelector('select[name="categorySlug"]').value,
+        quantity: Number(row.querySelector('input[name="quantity"]').value || 1),
+      }));
+
       try {
         await api('/api/admin/reservations', {
           method: 'POST',
           body: JSON.stringify({
-            categorySlug: document.getElementById('m-cat').value,
-            quantity: Number(document.getElementById('m-qty').value || 1),
+            items,
             assignedRoomNumber: document.getElementById('m-room-num').value || null,
             checkIn: document.getElementById('m-checkin').value,
             checkOut: document.getElementById('m-checkout').value,
@@ -838,6 +946,7 @@
           }),
         });
         document.getElementById('manual-form').reset();
+        resetManualRoomRows();
         document.getElementById('manual-backdrop').hidden = true;
         await loadAllData();
       } catch (err) {
@@ -848,6 +957,42 @@
         submitBtn.textContent = 'Save Reservation';
       }
     });
+
+    // Staff form submit (Admin Only)
+    const staffForm = document.getElementById('staff-form');
+    if (staffForm) {
+      staffForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('staff-msg');
+        const submitBtn = document.getElementById('staff-submit');
+        msgEl.hidden = true;
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Creating…';
+        try {
+          await api('/api/admin/staff', {
+            method: 'POST',
+            body: JSON.stringify({
+              name: document.getElementById('s-name').value,
+              email: document.getElementById('s-email').value,
+              role: document.getElementById('s-role').value,
+              password: document.getElementById('s-password').value,
+            }),
+          });
+          staffForm.reset();
+          msgEl.hidden = false;
+          msgEl.className = 'msg-banner';
+          msgEl.textContent = 'Staff user created successfully.';
+          await loadStaff();
+        } catch (err) {
+          msgEl.hidden = false;
+          msgEl.className = 'msg-banner msg-banner--err';
+          msgEl.textContent = err.message;
+        } finally {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Create Staff Account';
+        }
+      });
+    }
 
     // Notifications actions
     document.getElementById('notif-list').addEventListener('click', async (e) => {

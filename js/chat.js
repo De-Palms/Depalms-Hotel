@@ -16,6 +16,7 @@
   const MESSAGES_ENDPOINT = '/api/chat/messages';
   const ROOMS_PRICES_ENDPOINT = '/api/rooms/prices';
   const AVAILABILITY_ENDPOINT = '/api/rooms/availability';
+  const QUOTE_ENDPOINT = '/api/reservations/quote';
   const RESERVATIONS_ENDPOINT = '/api/reservations';
   const CACHE_KEY = 'dp_chat_cache_v4';
 
@@ -404,17 +405,26 @@
         const selected = draft?.preferredCategory === r.slug ? ' selected' : '';
         return `<option value="${esc(r.slug)}"${selected}>${esc(r.name)} — ${esc(r.formattedEffectiveRate)}/night</option>`;
       })
-      .join('');
+      .join('') || '<option value="super-deluxe">Super Deluxe Room</option>';
+
+    const buildRoomRowHtml = (removable = false) => `
+      <div class="dp-fallback-room-row">
+        <select class="dp-fallback-input" name="categorySlug" required>${roomOptions}</select>
+        <input class="dp-fallback-input" type="number" name="quantity" min="1" max="10" value="1" required aria-label="Room count" />
+        ${removable ? '<button type="button" class="dp-status-btn" data-remove-room-row aria-label="Remove room">×</button>' : '<span></span>'}
+      </div>
+    `;
 
     wrapper.innerHTML = `
       <div class="dp-fallback-box">
         <div class="dp-fallback-title">Guided Booking (Direct Mode — No AI Needed)</div>
         <form class="dp-fallback-form" data-guided-form>
           <div class="dp-fallback-field">
-            <label>Room Category</label>
-            <select class="dp-fallback-input" name="categorySlug" required>
-              ${roomOptions || '<option value="super-deluxe">Super Deluxe Room</option>'}
-            </select>
+            <label>Rooms (Category &amp; Count)</label>
+            <div class="dp-fallback-room-rows" data-room-rows>
+              ${buildRoomRowHtml(false)}
+            </div>
+            <button type="button" class="dp-status-btn" data-add-room-row style="margin-top:6px;">+ ADD ANOTHER ROOM CATEGORY</button>
           </div>
           <div class="dp-fallback-row">
             <div class="dp-fallback-field">
@@ -426,15 +436,9 @@
               <input class="dp-fallback-input" type="date" name="checkOut" value="${esc(draft?.checkOut || '')}" required />
             </div>
           </div>
-          <div class="dp-fallback-row">
-            <div class="dp-fallback-field">
-              <label>Rooms</label>
-              <input class="dp-fallback-input" type="number" name="quantity" min="1" max="10" value="1" required />
-            </div>
-            <div class="dp-fallback-field">
-              <label>Guests</label>
-              <input class="dp-fallback-input" type="number" name="numGuests" min="1" max="20" value="${esc(draft?.numGuests || 1)}" required />
-            </div>
+          <div class="dp-fallback-field">
+            <label>Total Guests</label>
+            <input class="dp-fallback-input" type="number" name="numGuests" min="1" max="20" value="${esc(draft?.numGuests || 1)}" required />
           </div>
           <div class="dp-fallback-field">
             <label>Full Name</label>
@@ -458,8 +462,25 @@
     `;
 
     const form = wrapper.querySelector('[data-guided-form]');
+    const rowsContainer = wrapper.querySelector('[data-room-rows]');
+    const addRoomBtn = wrapper.querySelector('[data-add-room-row]');
     const statusEl = wrapper.querySelector('[data-guided-status]');
     const checkBtn = wrapper.querySelector('[data-guided-check]');
+
+    const collectItems = () =>
+      Array.from(rowsContainer.querySelectorAll('.dp-fallback-room-row')).map((row) => ({
+        categorySlug: row.querySelector('select[name="categorySlug"]').value,
+        quantity: Number(row.querySelector('input[name="quantity"]').value || 1),
+      }));
+
+    addRoomBtn.addEventListener('click', () => {
+      rowsContainer.insertAdjacentHTML('beforeend', buildRoomRowHtml(true));
+    });
+
+    rowsContainer.addEventListener('click', (e) => {
+      const rmBtn = e.target.closest('[data-remove-room-row]');
+      if (rmBtn) rmBtn.closest('.dp-fallback-room-row')?.remove();
+    });
 
     const showStatus = (msg, isErr = false) => {
       statusEl.hidden = false;
@@ -471,27 +492,23 @@
       const fd = new FormData(form);
       const checkIn = fd.get('checkIn');
       const checkOut = fd.get('checkOut');
-      const categorySlug = fd.get('categorySlug');
-      const qty = Number(fd.get('quantity') || 1);
+      const items = collectItems();
       if (!checkIn || !checkOut) {
         showStatus('Please choose check-in and check-out dates first.', true);
         return;
       }
       showStatus('Checking live availability...');
       try {
-        const res = await fetch(AVAILABILITY_ENDPOINT, {
+        const res = await fetch(QUOTE_ENDPOINT, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ checkIn, checkOut, categorySlug }),
+          body: JSON.stringify({ checkIn, checkOut, items }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Could not check availability.');
-        const match = (data.rooms || [])[0];
-        if (!match || match.availableCount < qty) {
-          showStatus(`Only ${match ? match.availableCount : 0} room(s) available for those dates.`, true);
-        } else {
-          showStatus(`${match.availableCount} available · ${data.nights} night(s) × ${qty} = ${formatNaira(match.effectiveRate * data.nights * qty)}`);
-        }
+        const q = data.quote;
+        const summary = q.items.map((i) => `${i.quantity}× ${i.name}`).join(' + ');
+        showStatus(`Available: ${summary} · ${q.nights} night(s) = ${q.formattedTotalAmount}`);
       } catch (err) {
         showStatus(err.message, true);
       }
@@ -500,6 +517,7 @@
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(form);
+      const items = collectItems();
       showStatus('Creating reservation and generating payment link...');
       try {
         const res = await fetch(RESERVATIONS_ENDPOINT, {
@@ -513,7 +531,7 @@
             checkIn: fd.get('checkIn'),
             checkOut: fd.get('checkOut'),
             numGuests: Number(fd.get('numGuests') || 1),
-            items: [{ categorySlug: fd.get('categorySlug'), quantity: Number(fd.get('quantity') || 1) }],
+            items,
             createPaymentLink: true,
           }),
         });
@@ -890,6 +908,7 @@
 
     document.addEventListener('click', (e) => {
       if (!isOpen) return;
+      if (e.target.closest('[data-open-chat]')) return;
       if ($root && !$root.contains(e.target)) toggleWidget(false);
     });
 
@@ -900,6 +919,14 @@
 
   window.openLiveChat = function (event) {
     if (event && event.preventDefault) event.preventDefault();
+    const mobileMenu = document.querySelector('[data-mobile-menu]');
+    const menuToggle = document.querySelector('[data-menu-toggle]');
+    if (mobileMenu && mobileMenu.classList.contains('is-open')) {
+      mobileMenu.classList.remove('is-open');
+      mobileMenu.setAttribute('aria-hidden', 'true');
+      if (menuToggle) menuToggle.setAttribute('aria-expanded', 'false');
+      if ($root) $root.style.display = '';
+    }
     toggleWidget(true);
   };
 

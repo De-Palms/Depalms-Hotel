@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/admin/admin.css?v=1">
+  <link rel="stylesheet" href="/admin/admin.css?v=2">
   <title>Front Desk | De Palms Hotel</title>
 </head>
 
@@ -56,14 +56,14 @@
         </div>
 
         <nav class="topbar-nav" aria-label="Front desk sections">
-          <button type="button" class="nav-tab is-active" data-tab="reservations">Reservations</button>
-          <button type="button" class="nav-tab" data-tab="pricing">Room Pricing</button>
-          <button type="button" class="nav-tab" data-tab="notifications">Alerts <span id="nav-unread-badge"></span></button>
+          <button type="button" class="nav-tab is-active" data-tab="reservations" id="nav-tab-reservations">Reservations</button>
+          <button type="button" class="nav-tab" data-tab="pricing" id="nav-tab-pricing">Room Pricing</button>
+          <button type="button" class="nav-tab" data-tab="staff" id="nav-tab-staff">Staff</button>
+          <button type="button" class="nav-tab" data-tab="notifications" id="nav-tab-notifications">Alerts <span id="nav-unread-badge"></span></button>
         </nav>
 
         <div class="topbar-actions">
           <button type="button" class="btn btn--top" id="btn-enable-alerts">Enable Sound &amp; Alerts</button>
-          <button type="button" class="btn btn--top" id="btn-test-tone" title="Play loud front desk alarm tone">Test Tone</button>
           <button type="button" class="btn btn--top" id="btn-logout">Sign Out</button>
         </div>
       </div>
@@ -134,7 +134,64 @@
         <div class="pricing-grid" id="pricing-grid"></div>
       </section>
 
-      <!-- TAB 3: Notifications -->
+      <!-- TAB 3: Staff Users (Admin Only) -->
+      <section class="panel" id="tab-staff" hidden>
+        <div class="toolbar">
+          <div>
+            <strong>Staff Accounts</strong>
+            <div style="font-size:0.82rem;color:var(--muted);">Front Desk users can manage reservations only. Only Admins can edit room pricing or add staff.</div>
+          </div>
+        </div>
+        <div class="staff-layout">
+          <form class="price-card" id="staff-form">
+            <div class="price-card-head">
+              <h3>Add Staff User</h3>
+            </div>
+            <div id="staff-msg" class="msg-banner" hidden></div>
+            <div class="field">
+              <label for="s-name">Full Name *</label>
+              <input class="input" id="s-name" type="text" required placeholder="e.g. Chidi Receptionist">
+            </div>
+            <div class="field">
+              <label for="s-email">Staff Email *</label>
+              <input class="input" id="s-email" type="email" required placeholder="staff@depalmshotel.com">
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="s-role">Role *</label>
+                <select class="select" id="s-role" required>
+                  <option value="front_desk">Front Desk (Reservations Only)</option>
+                  <option value="admin">Admin (Full Access)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="s-password">Password (8+ chars) *</label>
+                <input class="input" id="s-password" type="password" required minlength="8" placeholder="••••••••">
+              </div>
+            </div>
+            <button type="submit" class="btn btn--sm" id="staff-submit" style="width:100%;">Create Staff Account</button>
+          </form>
+
+          <div class="table-wrap">
+            <table class="res-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Email</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                  <th>Created</th>
+                </tr>
+              </thead>
+              <tbody id="staff-tbody">
+                <tr><td colspan="5" style="padding:20px;text-align:center;color:var(--muted);">Loading staff…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: Notifications -->
       <section class="panel" id="tab-notifications" hidden>
         <div class="toolbar">
           <strong>Front Desk Alert Log</strong>
@@ -167,18 +224,13 @@
         <div class="msg-banner msg-banner--err" id="manual-error" hidden></div>
         <form id="manual-form">
           <div class="field">
-            <label for="m-cat">Room Category *</label>
-            <select class="select" id="m-cat" required></select>
+            <label>Rooms *</label>
+            <div id="manual-room-rows" class="manual-room-rows"></div>
+            <button type="button" class="btn btn--outline btn--sm" id="btn-add-manual-room" style="margin-top:6px;">+ Add Another Room Category</button>
           </div>
-          <div class="grid-2">
-            <div class="field">
-              <label for="m-qty">No. of Rooms *</label>
-              <input class="input" id="m-qty" type="number" min="1" max="16" value="1" required>
-            </div>
-            <div class="field">
-              <label for="m-room-num">Room Number (Optional)</label>
-              <input class="input" id="m-room-num" type="text" placeholder="e.g. 204">
-            </div>
+          <div class="field">
+            <label for="m-room-num">Assigned Room Number(s) (Optional)</label>
+            <input class="input" id="m-room-num" type="text" placeholder="e.g. 204, 205">
           </div>
           <div class="grid-2">
             <div class="field">
@@ -240,7 +292,7 @@
     </aside>
   </div>
 
-  <script src="/admin/app.js?v=1"></script>
+  <script src="/admin/app.js?v=2"></script>
 </body>
 
 </html>

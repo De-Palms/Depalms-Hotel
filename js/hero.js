@@ -25,6 +25,7 @@
         end: '+=125%',
         scrub: 1,
         pin: true,
+        pinSpacing: true,
         anticipatePin: 1,
         invalidateOnRefresh: true
       }
@@ -52,6 +53,7 @@
         end: '+=110%',
         scrub: 1,
         pin: true,
+        pinSpacing: true,
         anticipatePin: 1,
         invalidateOnRefresh: true
       }
@@ -71,4 +73,12 @@
 
     return () => timeline.kill();
   });
+
+  const buildingImg = building.querySelector('img');
+  if (buildingImg && !buildingImg.complete) {
+    buildingImg.addEventListener('load', () => ScrollTrigger.refresh(), { once: true });
+  }
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => ScrollTrigger.refresh());
+  }
 })();

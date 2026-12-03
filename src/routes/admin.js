@@ -697,6 +697,9 @@ export async function handleAdminRoute(request, env, pathname) {
   /* ─── 6. Room Pricing Management (Pricing Only) ─────────── */
 
   if (pathname === '/api/admin/room-prices' && request.method === 'GET') {
+    if (staff.role !== 'admin') {
+      return errorJson('Admin role required.', 403, 'FORBIDDEN');
+    }
     const rooms = await listRoomsWithPrices(db, { includeInactive: true });
     return json({ rooms });
   }
