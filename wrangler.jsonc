@@ -26,23 +26,6 @@
       "migrations_dir": "migrations"
     }
   ],
-  "queues": {
-    "producers": [
-      {
-        "binding": "JOBS_QUEUE",
-        "queue": "depalms-jobs"
-      }
-    ],
-    "consumers": [
-      {
-        "queue": "depalms-jobs",
-        "max_batch_size": 10,
-        "max_batch_timeout": 5,
-        "max_retries": 5,
-        "dead_letter_queue": "depalms-jobs-dlq"
-      }
-    ]
-  },
   "triggers": {
     "crons": [
       "*/5 * * * *",
@@ -50,7 +33,7 @@
     ]
   },
   "vars": {
-    "APP_BASE_URL": "https://depalmshotel.com",
+    "APP_BASE_URL": "https://depalms-hotel.depalmshotelphc.workers.dev",
     "HOTEL_TIMEZONE": "Africa/Lagos",
     "PENDING_HOLD_MINUTES": "30",
     "SESSION_EXPIRY_HOURS": "72",

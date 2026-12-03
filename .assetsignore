@@ -1,0 +1,15 @@
+src/
+migrations/
+functions/
+tests/
+.git/
+.github/
+node_modules/
+.dev.vars
+.dev.vars.example
+wrangler.jsonc
+package.json
+package-lock.json
+dev-server.mjs
+README.md
+LICENSE
