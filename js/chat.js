@@ -21,7 +21,7 @@
   const CACHE_KEY = 'dp_chat_cache_v4';
 
   const WELCOME_TEXT =
-    'Warm welcome to De Palms Hotel Port Harcourt! 🛎️\n\nI can help you check live room availability, see current rates, and complete your reservation right here.';
+    'Hey there! Welcome to De Palms Hotel Port Harcourt 👋\n\nI’m here if you’d like to chat about our rooms, dining, or anything about your stay—and whenever you’re ready, I can check live availability and help you book right here.';
 
   /* ─── State ─────────────────────────────────────────────── */
 
@@ -575,15 +575,33 @@
 
   function formatAiContent(text) {
     if (!text) return '';
+    const safeHrefRe = /^(\/[a-zA-Z0-9._~:/?#@!$&'()*+,;=-]*|https:\/\/wa\.me\/[^\s<>"']+|tel:[+\d-]+|mailto:[^\s<>"']+)$/;
     const paragraphs = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
     return paragraphs
       .map((p) => {
         let html = esc(p);
+        const anchors = [];
+        html = html.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (full, label, rawHref) => {
+          const cleanHref = rawHref.replace(/&amp;/g, '&').trim();
+          const normalized = /^\/restaurant\/?$/i.test(cleanHref) ? '/restaurant.html' : cleanHref;
+          if (!safeHrefRe.test(normalized)) return label;
+          const isExternal = normalized.startsWith('https://');
+          const attrs = isExternal ? ' target="_blank" rel="noopener noreferrer"' : '';
+          const idx = anchors.length;
+          anchors.push(`<a class="dp-inline-link" href="${esc(normalized)}"${attrs}>${label}</a>`);
+          return `\u0000DPLINK_${idx}\u0000`;
+        });
+        html = html.replace(/(^|[\s(>])(\/restaurant(?:\.html)?)(?=$|[\s.,!?)<])/gi, (m, pre) => {
+          const idx = anchors.length;
+          anchors.push('<a class="dp-inline-link" href="/restaurant.html">Restaurant &amp; Menu</a>');
+          return `${pre}\u0000DPLINK_${idx}\u0000`;
+        });
         html = html.replace(/\[\*\*(DP-\d+)\*\*\]/g, '<span class="dp-tag-ref">$1</span>');
         html = html.replace(/\*\*(DP-\d+)\*\*/g, '<span class="dp-tag-ref">$1</span>');
         html = html.replace(/\b(DP-\d{5,})\b/g, '<span class="dp-tag-ref">$1</span>');
         html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
         html = html.replace(/\n/g, '<br>');
+        html = html.replace(/\u0000DPLINK_(\d+)\u0000/g, (m, i) => anchors[Number(i)] || '');
         return `<div class="dp-msg-card">${html}</div>`;
       })
       .join('');

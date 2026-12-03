@@ -37,7 +37,7 @@
     "HOTEL_TIMEZONE": "Africa/Lagos",
     "PENDING_HOLD_MINUTES": "30",
     "SESSION_EXPIRY_HOURS": "72",
-    "GLOBALPAY_MODE": "mock",
+    "GLOBALPAY_MODE": "live",
     "GLOBALPAY_BASE_URL": "https://paygw.globalpay.com.ng/globalpay-paymentgateway/api",
     "RESEND_FROM_EMAIL": "De Palms Hotel <bookings@depalmshotel.com>",
     "RESEND_TEMPLATE_CONFIRMED": "05daabe2-efcd-46d7-91b5-ed444bf68f25",

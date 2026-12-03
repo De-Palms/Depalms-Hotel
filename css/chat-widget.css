@@ -1231,3 +1231,14 @@
     animation: none !important;
   }
 }
+
+.dp-inline-link {
+  color: #183c30;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.dp-inline-link:hover {
+  color: #0f2920;
+}
