@@ -1,0 +1,878 @@
+(() => {
+  'use strict';
+
+  /* ─── State ─────────────────────────────────────────────── */
+  let currentUser = null;
+  let isBootstrapMode = false;
+  let reservationsList = [];
+  let roomPricesList = [];
+  let notificationsList = [];
+  let lastSeenNotifId = null;
+  let soundEnabled = localStorage.getItem('dp_admin_sound') === '1';
+  let audioCtx = null;
+  let swRegistration = null;
+  let pollTimer = null;
+
+  /* ─── Helpers ───────────────────────────────────────────── */
+  function esc(val) {
+    const d = document.createElement('div');
+    d.textContent = val == null ? '' : String(val);
+    return d.innerHTML;
+  }
+
+  function formatNaira(amount) {
+    const n = Number(amount || 0);
+    return `₦${Math.round(n).toLocaleString('en-NG')}`;
+  }
+
+  async function api(path, options = {}) {
+    const res = await fetch(path, {
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(options.headers || {}),
+      },
+      ...options,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || `Request failed (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  function statusBadge(status) {
+    const s = String(status || '').toLowerCase();
+    const label = s.replace(/_/g, ' ').toUpperCase();
+    if (s === 'confirmed' || s === 'successful') return `<span class="badge badge--confirmed">${esc(label)}</span>`;
+    if (s === 'pending_payment' || s === 'pending' || s === 'processing') return `<span class="badge badge--pending">${esc(label)}</span>`;
+    if (s === 'manual_review' || s === 'failed' || s === 'cancelled') return `<span class="badge badge--danger">${esc(label)}</span>`;
+    return `<span class="badge badge--muted">${esc(label)}</span>`;
+  }
+
+  /* ─── Loud Alert Tone (Web Audio API Multi-Chime Bell) ───── */
+  function ensureAudioUnlocked() {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  }
+
+  function playLoudAlertTone() {
+    const ctx = ensureAudioUnlocked();
+    if (!ctx) return;
+
+    // 3 loud bright front-desk bell strikes (high-gain layered harmonics)
+    const now = ctx.currentTime;
+    const strikes = [
+      { t: 0.0, freqs: [1046.5, 1567.98, 2093.0] },
+      { t: 0.28, freqs: [1174.66, 1760.0, 2349.32] },
+      { t: 0.58, freqs: [1318.51, 1975.53, 2637.02] },
+    ];
+
+    const master = ctx.createGain();
+    master.gain.setValueAtTime(0.9, now);
+    master.connect(ctx.destination);
+
+    for (const strike of strikes) {
+      for (const freq of strike.freqs) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, now + strike.t);
+
+        gain.gain.setValueAtTime(0.001, now + strike.t);
+        gain.gain.exponentialRampToValueAtTime(0.45, now + strike.t + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + strike.t + 0.55);
+
+        osc.connect(gain);
+        gain.connect(master);
+        osc.start(now + strike.t);
+        osc.stop(now + strike.t + 0.58);
+      }
+    }
+  }
+
+  async function showSystemNotification(title, body, tag) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    if (swRegistration && swRegistration.showNotification) {
+      await swRegistration.showNotification(title, {
+        body,
+        icon: '/assets/logo/android-chrome-192x192.png',
+        badge: '/assets/logo/favicon-32x32.png',
+        tag: tag || `dp-alert-${Date.now()}`,
+        renotify: true,
+        requireInteraction: true,
+        vibrate: [350, 120, 350, 120, 500],
+        data: { url: '/admin/' },
+      });
+    } else {
+      new Notification(title, { body, icon: '/assets/logo/android-chrome-192x192.png', tag });
+    }
+  }
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const rawData = atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) outputArray[i] = rawData.charCodeAt(i);
+    return outputArray;
+  }
+
+  async function enableSoundAndAlerts(vapidPublicKey) {
+    ensureAudioUnlocked();
+    soundEnabled = true;
+    localStorage.setItem('dp_admin_sound', '1');
+    updateAlertButtonUI();
+
+    if ('Notification' in window && Notification.permission === 'default') {
+      await Notification.requestPermission();
+    }
+
+    if (swRegistration && vapidPublicKey && 'PushManager' in window && Notification.permission === 'granted') {
+      try {
+        const existing = await swRegistration.pushManager.getSubscription();
+        const sub =
+          existing ||
+          (await swRegistration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+          }));
+        await api('/api/admin/push/subscribe', {
+          method: 'POST',
+          body: JSON.stringify(sub.toJSON()),
+        });
+      } catch (err) {
+        console.warn('[Push Subscribe]', err.message);
+      }
+    }
+
+    playLoudAlertTone();
+    if (Notification.permission === 'granted') {
+      await showSystemNotification('De Palms Alerts Active', 'System notifications and loud booking tone are enabled.', 'dp-test');
+    }
+  }
+
+  function updateAlertButtonUI() {
+    const btn = document.getElementById('btn-enable-alerts');
+    if (!btn) return;
+    const notifOk = 'Notification' in window && Notification.permission === 'granted';
+    if (soundEnabled && notifOk) {
+      btn.textContent = 'Alerts & Sound ON';
+      btn.classList.add('is-enabled');
+    } else if (soundEnabled) {
+      btn.textContent = 'Sound ON (Enable OS Alerts)';
+      btn.classList.remove('is-enabled');
+    } else {
+      btn.textContent = 'Enable Sound & Alerts';
+      btn.classList.remove('is-enabled');
+    }
+  }
+
+  /* ─── Service Worker Registration ───────────────────────── */
+  async function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    try {
+      swRegistration = await navigator.serviceWorker.register('/admin/sw.js', { scope: '/admin/' });
+      navigator.serviceWorker.addEventListener('message', (event) => {
+        if (event.data?.type === 'PLAY_ALERT_TONE' && soundEnabled) {
+          playLoudAlertTone();
+        }
+      });
+    } catch (err) {
+      console.warn('[SW]', err.message);
+    }
+  }
+
+  /* ─── Auth Flow ─────────────────────────────────────────── */
+  async function checkAuth() {
+    const data = await api('/api/admin/auth/me');
+    if (data.authenticated && data.user) {
+      currentUser = data.user;
+      showApp();
+      return;
+    }
+
+    isBootstrapMode = Boolean(data.needsBootstrap);
+    document.getElementById('auth-screen').hidden = false;
+    document.getElementById('app-shell').hidden = true;
+
+    const title = document.getElementById('auth-title');
+    const sub = document.getElementById('auth-sub');
+    const nameField = document.getElementById('auth-name-field');
+    const submitBtn = document.getElementById('auth-submit');
+
+    if (isBootstrapMode) {
+      title.textContent = 'Create First Admin Account';
+      sub.textContent = 'No staff accounts exist yet. Create the initial Front Desk Admin login.';
+      nameField.hidden = false;
+      document.getElementById('auth-name').required = true;
+      submitBtn.textContent = 'Create Admin & Enter';
+    } else {
+      title.textContent = 'Staff Sign In';
+      sub.textContent = 'Sign in to manage reservations, payments, and room rates.';
+      nameField.hidden = true;
+      document.getElementById('auth-name').required = false;
+      submitBtn.textContent = 'Sign In';
+    }
+  }
+
+  function showApp() {
+    document.getElementById('auth-screen').hidden = true;
+    document.getElementById('app-shell').hidden = false;
+    document.getElementById('staff-identity').textContent = `${currentUser.name} (${currentUser.role.toUpperCase()})`;
+    updateAlertButtonUI();
+    loadAllData();
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(pollNotificationsAndDashboard, 20000);
+  }
+
+  /* ─── Data Loading ──────────────────────────────────────── */
+  async function loadAllData() {
+    await Promise.all([
+      loadDashboard(),
+      loadReservations(),
+      loadRoomPrices(),
+      loadNotifications(false),
+    ]);
+  }
+
+  async function loadDashboard() {
+    const data = await api('/api/admin/dashboard');
+    const m = data.metrics || {};
+    document.getElementById('kpi-total').textContent = m.totalReservations ?? 0;
+    document.getElementById('kpi-confirmed').textContent = m.confirmedReservations ?? 0;
+    document.getElementById('kpi-pending').textContent = m.pendingPayments ?? 0;
+    document.getElementById('kpi-arrivals').textContent = m.todayArrivals ?? 0;
+    document.getElementById('kpi-departures').textContent = m.todayDepartures ?? 0;
+    const unread = m.unreadNotifications || 0;
+    document.getElementById('nav-unread-badge').textContent = unread > 0 ? `(${unread})` : '';
+  }
+
+  async function loadReservations() {
+    const search = document.getElementById('filter-search').value.trim();
+    const status = document.getElementById('filter-status').value;
+    const source = document.getElementById('filter-source').value;
+
+    const params = new URLSearchParams();
+    if (search) params.set('search', search);
+    if (status !== 'all') params.set('status', status);
+    if (source !== 'all') params.set('source', source);
+
+    const data = await api(`/api/admin/reservations?${params.toString()}`);
+    reservationsList = data.reservations || [];
+    renderReservationsTable();
+  }
+
+  function renderReservationsTable() {
+    const tbody = document.getElementById('reservations-tbody');
+    if (!reservationsList.length) {
+      tbody.innerHTML = '<tr><td colspan="8" style="padding:24px;text-align:center;color:var(--muted);">No reservations match your filter.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = reservationsList
+      .map((r) => {
+        const roomDisplay = r.assignedRoomNumber
+          ? `${r.roomSummary} (#${r.assignedRoomNumber})`
+          : r.roomSummary;
+
+        return `
+          <tr data-res-id="${esc(r.id)}">
+            <td class="mono"><strong>${esc(r.bookingReference)}</strong></td>
+            <td><strong>${esc(r.guestName)}</strong></td>
+            <td>${esc(roomDisplay)}</td>
+            <td class="mono">${esc(r.checkInDate)}</td>
+            <td class="mono">${esc(r.checkOutDate)}</td>
+            <td class="mono">${esc(r.formattedAmountPaid)}</td>
+            <td class="mono"><strong>${esc(r.formattedBalanceRemaining)}</strong></td>
+            <td>${statusBadge(r.status)}</td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  /* ─── Reservation Detail Drawer ─────────────────────────── */
+  async function openReservationDetail(id) {
+    const backdrop = document.getElementById('detail-backdrop');
+    const body = document.getElementById('detail-body');
+    const title = document.getElementById('detail-title');
+
+    backdrop.hidden = false;
+    body.innerHTML = '<p style="color:var(--muted);">Loading guest details…</p>';
+
+    try {
+      const data = await api(`/api/admin/reservations/${encodeURIComponent(id)}`);
+      const r = data.reservation;
+      title.textContent = `${r.bookingReference} — ${r.guestName}`;
+
+      const roomListHtml = (r.rooms || [])
+        .map((rm) => `<div>${esc(rm.quantity)}× ${esc(rm.name)} @ ${esc(rm.formattedNightlyRate)}/night = <strong>${esc(rm.formattedSubtotal)}</strong></div>`)
+        .join('');
+
+      const canEmail = r.guestEmail && r.guestEmail !== 'walkin@depalmshotel.com';
+      const isAdmin = currentUser?.role === 'admin';
+
+      body.innerHTML = `
+        <div class="drawer-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div>${statusBadge(r.status)} ${statusBadge(r.paymentStatus)}</div>
+            <span class="mono" style="font-size:0.74rem;color:var(--muted);">SOURCE: ${esc(r.source.toUpperCase())}</span>
+          </div>
+        </div>
+
+        <div class="drawer-section">
+          <h4>Guest Contact &amp; Stay Details</h4>
+          <div class="detail-grid">
+            <div class="detail-item">
+              <span>Full Name</span>
+              <strong>${esc(r.guestName)}</strong>
+            </div>
+            <div class="detail-item">
+              <span>Phone Number</span>
+              <a href="tel:${esc(r.guestPhone)}"><strong>${esc(r.guestPhone)}</strong></a>
+            </div>
+            <div class="detail-item">
+              <span>Email Address</span>
+              ${canEmail ? `<a href="mailto:${esc(r.guestEmail)}">${esc(r.guestEmail)}</a>` : '<span>Not provided</span>'}
+            </div>
+            <div class="detail-item">
+              <span>Guests / Duration</span>
+              <strong>${esc(r.numGuests)} Guest(s) · ${esc(r.nights)} Night(s)</strong>
+            </div>
+            <div class="detail-item">
+              <span>Check-in</span>
+              <strong class="mono">${esc(r.checkInDate)}</strong>
+            </div>
+            <div class="detail-item">
+              <span>Check-out</span>
+              <strong class="mono">${esc(r.checkOutDate)}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="drawer-section">
+          <h4>Special Requests</h4>
+          ${r.specialRequests
+            ? `<div class="special-box">${esc(r.specialRequests)}</div>`
+            : `<div style="color:var(--muted);font-size:0.86rem;">No special requests recorded.</div>`}
+        </div>
+
+        <div class="drawer-section">
+          <h4>Room &amp; Billing Breakdown</h4>
+          <div style="margin-bottom:10px;">${roomListHtml}</div>
+          <div class="detail-grid">
+            <div class="detail-item">
+              <span>Total Bill</span>
+              <strong class="mono">${esc(r.formattedTotalAmount)}</strong>
+            </div>
+            <div class="detail-item">
+              <span>Amount Paid</span>
+              <strong class="mono">${esc(r.formattedAmountPaid)}</strong>
+            </div>
+            <div class="detail-item">
+              <span>Remaining Balance</span>
+              <strong class="mono" style="color:var(--green);">${esc(r.formattedBalanceRemaining)}</strong>
+            </div>
+            <div class="detail-item">
+              <span>Assigned Room #</span>
+              <strong>${esc(r.assignedRoomNumber || 'Not assigned')}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="drawer-section">
+          <h4>Front Desk Actions</h4>
+          <div id="detail-msg" class="msg-banner" hidden></div>
+          <form id="detail-update-form">
+            <div class="grid-2">
+              <div class="field">
+                <label>Assigned Room #</label>
+                <input class="input" id="d-room-num" type="text" value="${esc(r.assignedRoomNumber || '')}" placeholder="e.g. 204">
+              </div>
+              <div class="field">
+                <label>Special Requests</label>
+                <input class="input" id="d-special" type="text" value="${esc(r.specialRequests || '')}">
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="submit" class="btn btn--sm">Save Room / Notes</button>
+              ${canEmail ? `<button type="button" class="btn btn--outline btn--sm" id="d-resend-email">Send / Resend Email</button>` : ''}
+              ${r.status !== 'cancelled' && r.status !== 'expired' ? `<button type="button" class="btn btn--danger btn--sm" id="d-cancel-btn">Cancel Booking</button>` : ''}
+            </div>
+          </form>
+        </div>
+
+        ${isAdmin && r.balanceRemaining > 0 && r.status !== 'cancelled' && r.status !== 'expired' ? `
+        <div class="drawer-section">
+          <h4>Record Verified Payment (Admin)</h4>
+          <form id="d-pay-form">
+            <div class="grid-2">
+              <div class="field">
+                <label>Amount (₦)</label>
+                <input class="input" id="d-pay-amt" type="number" min="1" max="${r.balanceRemaining}" value="${r.balanceRemaining}" required>
+              </div>
+              <div class="field">
+                <label>Channel</label>
+                <select class="select" id="d-pay-chan">
+                  <option value="POS / Card">POS / Card</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="Cash">Cash</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label>Verification Reason *</label>
+              <input class="input" id="d-pay-reason" type="text" required placeholder="e.g. Verified Zenith Bank transfer ref ...">
+            </div>
+            <button type="submit" class="btn btn--sm">Record Payment</button>
+          </form>
+        </div>` : ''}
+
+        <div class="drawer-section">
+          <h4>Email &amp; Audit History</h4>
+          <div style="font-size:0.78rem;color:var(--muted);">
+            ${(data.emails || []).map((e) => `<div>EMAIL [${esc(e.status.toUpperCase())}] → ${esc(e.recipient_email)} (${esc(e.created_at)})</div>`).join('') || '<div>No emails logged yet.</div>'}
+            <hr style="border:none;border-top:1px solid var(--line);margin:8px 0;">
+            ${(data.audits || []).map((a) => `<div>${esc(a.created_at)} · <strong>${esc(a.action)}</strong> — ${esc(a.reason || '')}</div>`).join('')}
+          </div>
+        </div>
+      `;
+
+      const showDetailMsg = (msg, isErr = false) => {
+        const el = document.getElementById('detail-msg');
+        el.hidden = false;
+        el.textContent = msg;
+        el.className = isErr ? 'msg-banner msg-banner--err' : 'msg-banner';
+      };
+
+      document.getElementById('detail-update-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+          await api(`/api/admin/reservations/${encodeURIComponent(r.id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              assignedRoomNumber: document.getElementById('d-room-num').value,
+              specialRequests: document.getElementById('d-special').value,
+            }),
+          });
+          await loadReservations();
+          await openReservationDetail(r.id);
+        } catch (err) {
+          showDetailMsg(err.message, true);
+        }
+      });
+
+      const resendBtn = document.getElementById('d-resend-email');
+      if (resendBtn) {
+        resendBtn.addEventListener('click', async () => {
+          resendBtn.disabled = true;
+          try {
+            await api(`/api/admin/reservations/${encodeURIComponent(r.id)}/resend-email`, { method: 'POST' });
+            showDetailMsg('Confirmation email sent via Resend.');
+            await openReservationDetail(r.id);
+          } catch (err) {
+            resendBtn.disabled = false;
+            showDetailMsg(err.message, true);
+          }
+        });
+      }
+
+      const cancelBtn = document.getElementById('d-cancel-btn');
+      if (cancelBtn) {
+        cancelBtn.addEventListener('click', async () => {
+          const reason = prompt(`Enter reason for cancelling ${r.bookingReference}:`);
+          if (!reason) return;
+          try {
+            await api(`/api/admin/reservations/${encodeURIComponent(r.id)}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ action: 'cancel', reason }),
+            });
+            await loadAllData();
+            await openReservationDetail(r.id);
+          } catch (err) {
+            showDetailMsg(err.message, true);
+          }
+        });
+      }
+
+      const payForm = document.getElementById('d-pay-form');
+      if (payForm) {
+        payForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          try {
+            await api(`/api/admin/reservations/${encodeURIComponent(r.id)}`, {
+              method: 'PATCH',
+              body: JSON.stringify({
+                manualPaymentAmount: Number(document.getElementById('d-pay-amt').value),
+                paymentChannel: document.getElementById('d-pay-chan').value,
+                reason: document.getElementById('d-pay-reason').value,
+              }),
+            });
+            await loadAllData();
+            await openReservationDetail(r.id);
+          } catch (err) {
+            showDetailMsg(err.message, true);
+          }
+        });
+      }
+    } catch (err) {
+      body.innerHTML = `<div class="msg-banner msg-banner--err">${esc(err.message)}</div>`;
+    }
+  }
+
+  /* ─── Manual Reservation Drawer ─────────────────────────── */
+  function openManualDrawer() {
+    const backdrop = document.getElementById('manual-backdrop');
+    const select = document.getElementById('m-cat');
+    const activeRooms = roomPricesList.filter((r) => r.isActive && r.maxBookableCapacity > 0);
+    select.innerHTML = activeRooms
+      .map((r) => `<option value="${esc(r.slug)}" data-rate="${r.effectiveRate}">${esc(r.name)} (${esc(r.formattedEffectiveRate)}/night)</option>`)
+      .join('');
+    document.getElementById('manual-error').hidden = true;
+    updateManualQuotePreview();
+    backdrop.hidden = false;
+  }
+
+  function updateManualQuotePreview() {
+    const box = document.getElementById('manual-quote-box');
+    const select = document.getElementById('m-cat');
+    const opt = select.options[select.selectedIndex];
+    const rate = Number(opt?.dataset?.rate || 0);
+    const qty = Math.max(1, Number(document.getElementById('m-qty').value || 1));
+    const checkIn = document.getElementById('m-checkin').value;
+    const checkOut = document.getElementById('m-checkout').value;
+
+    if (!checkIn || !checkOut || !rate) {
+      box.textContent = 'Select room category and check-in / check-out dates to see total.';
+      return;
+    }
+
+    const nights = Math.round((Date.parse(`${checkOut}T00:00:00Z`) - Date.parse(`${checkIn}T00:00:00Z`)) / 86400000);
+    if (nights <= 0) {
+      box.textContent = 'Check-out date must be after check-in date.';
+      return;
+    }
+
+    const total = rate * qty * nights;
+    const paid = Math.max(0, Number(document.getElementById('m-paid').value || 0));
+    const bal = Math.max(0, total - paid);
+    box.textContent = `${nights} night(s) × ${qty} room(s) = Total ${formatNaira(total)} · Remaining Balance: ${formatNaira(bal)}`;
+  }
+
+  /* ─── Room Pricing Editor (Normal / Discount + Mini Deluxe) */
+  async function loadRoomPrices() {
+    const data = await api('/api/admin/room-prices');
+    roomPricesList = data.rooms || [];
+    renderPricingGrid();
+  }
+
+  function renderPricingGrid() {
+    const grid = document.getElementById('pricing-grid');
+    const isAdmin = currentUser?.role === 'admin';
+
+    grid.innerHTML = roomPricesList
+      .map((r) => {
+        const isPromoChild = Boolean(r.parentCategoryId);
+        const capInfo = isPromoChild
+          ? `Shared Pool Promo (Cap: ${r.allocationCap ?? 4} of 16 Super Deluxe)`
+          : `${r.totalInventory} Rooms`;
+
+        return `
+          <form class="price-card" data-price-form="${esc(r.id)}">
+            <div class="price-card-head">
+              <div>
+                <h3>${esc(r.name)}</h3>
+                <span class="price-card-meta">${esc(capInfo)}</span>
+              </div>
+              ${r.isActive ? '<span class="badge badge--confirmed">ACTIVE</span>' : '<span class="badge badge--muted">RETIRED</span>'}
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label>Normal Rate (₦)</label>
+                <input class="input" name="normalRate" type="number" min="1000" step="500" value="${r.normalRate}" ${isAdmin ? '' : 'disabled'} required>
+              </div>
+              <div class="field">
+                <label>Discount Rate (₦)</label>
+                <input class="input" name="discountRate" type="number" min="1000" step="500" value="${r.discountRate || ''}" placeholder="Optional" ${isAdmin ? '' : 'disabled'}>
+              </div>
+            </div>
+            <div class="field">
+              <label>Currently Active Price on Website &amp; AI</label>
+              <select class="select" name="activeRateType" ${isAdmin ? '' : 'disabled'}>
+                <option value="normal"${r.activeRateType === 'normal' ? ' selected' : ''}>Normal Rate (Hides Discount)</option>
+                <option value="discount"${r.activeRateType === 'discount' ? ' selected' : ''}>Discount Rate (Strikes Through Normal)</option>
+              </select>
+            </div>
+            ${isPromoChild ? `
+              <div class="grid-2">
+                <div class="field">
+                  <label>Promo Status</label>
+                  <select class="select" name="isActive" ${isAdmin ? '' : 'disabled'}>
+                    <option value="0"${!r.isActive ? ' selected' : ''}>Retired (Hidden)</option>
+                    <option value="1"${r.isActive ? ' selected' : ''}>Active (Bookable)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Room Cap (of 16)</label>
+                  <input class="input" name="allocationCap" type="number" min="0" max="16" value="${r.allocationCap ?? 4}" ${isAdmin ? '' : 'disabled'}>
+                </div>
+              </div>
+            ` : ''}
+            <div class="msg-banner" data-price-msg hidden></div>
+            ${isAdmin ? '<button class="btn btn--sm" type="submit" style="width:100%;">Save Price</button>' : ''}
+          </form>
+        `;
+      })
+      .join('');
+
+    grid.querySelectorAll('[data-price-form]').forEach((form) => {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const id = form.getAttribute('data-price-form');
+        const msgEl = form.querySelector('[data-price-msg]');
+        const fd = new FormData(form);
+        const body = {
+          normalRate: Number(fd.get('normalRate')),
+          discountRate: fd.get('discountRate') ? Number(fd.get('discountRate')) : null,
+          activeRateType: fd.get('activeRateType'),
+        };
+        if (fd.has('isActive')) body.isActive = fd.get('isActive') === '1';
+        if (fd.has('allocationCap')) body.allocationCap = Number(fd.get('allocationCap'));
+
+        try {
+          await api(`/api/admin/room-prices/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(body),
+          });
+          await loadRoomPrices();
+        } catch (err) {
+          msgEl.hidden = false;
+          msgEl.className = 'msg-banner msg-banner--err';
+          msgEl.textContent = err.message;
+        }
+      });
+    });
+  }
+
+  /* ─── Notifications & Background Poll ───────────────────── */
+  let cachedVapidKey = null;
+
+  async function loadNotifications(triggerAlertOnNew = true) {
+    const data = await api('/api/admin/notifications');
+    cachedVapidKey = data.vapidPublicKey || cachedVapidKey;
+    const list = data.notifications || [];
+    const unread = data.unreadCount || 0;
+    document.getElementById('nav-unread-badge').textContent = unread > 0 ? `(${unread})` : '';
+
+    if (list.length > 0) {
+      const newest = list[0];
+      if (triggerAlertOnNew && lastSeenNotifId && newest.id !== lastSeenNotifId && !newest.is_read) {
+        if (soundEnabled) playLoudAlertTone();
+        showSystemNotification(newest.title, newest.message, newest.id);
+        loadDashboard();
+        loadReservations();
+      }
+      lastSeenNotifId = newest.id;
+    }
+
+    notificationsList = list;
+    renderNotifications();
+  }
+
+  function renderNotifications() {
+    const container = document.getElementById('notif-list');
+    if (!notificationsList.length) {
+      container.innerHTML = '<div style="padding:24px;text-align:center;color:var(--muted);">No notifications yet.</div>';
+      return;
+    }
+    container.innerHTML = notificationsList
+      .map(
+        (n) => `
+          <div class="notif-item${n.is_read ? '' : ' is-unread'}">
+            <div>
+              <div class="notif-title">${esc(n.title)}</div>
+              <div class="notif-msg">${esc(n.message)}</div>
+            </div>
+            <div style="text-align:right;">
+              <div class="notif-time">${esc(n.created_at)}</div>
+              ${!n.is_read ? `<button type="button" class="btn btn--outline btn--sm" style="margin-top:6px;" data-mark-read="${esc(n.id)}">Mark Read</button>` : ''}
+            </div>
+          </div>
+        `
+      )
+      .join('');
+  }
+
+  async function pollNotificationsAndDashboard() {
+    if (!currentUser) return;
+    try {
+      await loadNotifications(true);
+    } catch (err) {
+      if (err.status === 401) location.reload();
+    }
+  }
+
+  /* ─── Event Wiring ──────────────────────────────────────── */
+  function wireEvents() {
+    // Auth submit
+    document.getElementById('auth-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById('auth-error');
+      errEl.hidden = true;
+      const email = document.getElementById('auth-email').value;
+      const password = document.getElementById('auth-password').value;
+      const name = document.getElementById('auth-name').value;
+
+      try {
+        const endpoint = isBootstrapMode ? '/api/admin/auth/bootstrap' : '/api/admin/auth/login';
+        const res = await api(endpoint, {
+          method: 'POST',
+          body: JSON.stringify(isBootstrapMode ? { name, email, password } : { email, password }),
+        });
+        currentUser = res.user;
+        showApp();
+      } catch (err) {
+        errEl.hidden = false;
+        errEl.textContent = err.message;
+      }
+    });
+
+    // Logout
+    document.getElementById('btn-logout').addEventListener('click', async () => {
+      await api('/api/admin/auth/logout', { method: 'POST' }).catch(() => {});
+      location.reload();
+    });
+
+    // Sound & System Alerts
+    document.getElementById('btn-enable-alerts').addEventListener('click', () => {
+      enableSoundAndAlerts(cachedVapidKey);
+    });
+    document.getElementById('btn-test-tone').addEventListener('click', () => {
+      playLoudAlertTone();
+      showSystemNotification('De Palms Test Alert', 'Loud tone and system notification check.', `test-${Date.now()}`);
+    });
+
+    // Tabs
+    document.querySelectorAll('.nav-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.nav-tab').forEach((t) => t.classList.remove('is-active'));
+        tab.classList.add('is-active');
+        const target = tab.getAttribute('data-tab');
+        document.getElementById('tab-reservations').hidden = target !== 'reservations';
+        document.getElementById('tab-pricing').hidden = target !== 'pricing';
+        document.getElementById('tab-notifications').hidden = target !== 'notifications';
+      });
+    });
+
+    // Filters
+    let searchTimer = null;
+    document.getElementById('filter-search').addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(loadReservations, 250);
+    });
+    document.getElementById('filter-status').addEventListener('change', loadReservations);
+    document.getElementById('filter-source').addEventListener('change', loadReservations);
+    document.getElementById('btn-refresh-res').addEventListener('click', loadAllData);
+
+    // Table row click -> Guest & Reservation Detail Drawer
+    document.getElementById('reservations-tbody').addEventListener('click', (e) => {
+      const tr = e.target.closest('tr[data-res-id]');
+      if (tr) openReservationDetail(tr.getAttribute('data-res-id'));
+    });
+
+    // Detail drawer close
+    document.getElementById('detail-close').addEventListener('click', () => {
+      document.getElementById('detail-backdrop').hidden = true;
+    });
+    document.getElementById('detail-backdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'detail-backdrop') e.target.hidden = true;
+    });
+
+    // Manual reservation drawer
+    document.getElementById('btn-new-manual').addEventListener('click', openManualDrawer);
+    document.getElementById('manual-close').addEventListener('click', () => {
+      document.getElementById('manual-backdrop').hidden = true;
+    });
+    document.getElementById('manual-backdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'manual-backdrop') e.target.hidden = true;
+    });
+    ['m-cat', 'm-qty', 'm-checkin', 'm-checkout', 'm-paid'].forEach((id) => {
+      document.getElementById(id).addEventListener('change', updateManualQuotePreview);
+      document.getElementById(id).addEventListener('input', updateManualQuotePreview);
+    });
+
+    document.getElementById('manual-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById('manual-error');
+      const submitBtn = document.getElementById('manual-submit');
+      errEl.hidden = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Saving…';
+
+      try {
+        await api('/api/admin/reservations', {
+          method: 'POST',
+          body: JSON.stringify({
+            categorySlug: document.getElementById('m-cat').value,
+            quantity: Number(document.getElementById('m-qty').value || 1),
+            assignedRoomNumber: document.getElementById('m-room-num').value || null,
+            checkIn: document.getElementById('m-checkin').value,
+            checkOut: document.getElementById('m-checkout').value,
+            guestName: document.getElementById('m-name').value,
+            numGuests: Number(document.getElementById('m-guests').value || 1),
+            guestPhone: document.getElementById('m-phone').value,
+            guestEmail: document.getElementById('m-email').value,
+            specialRequests: document.getElementById('m-special').value,
+            amountPaid: Number(document.getElementById('m-paid').value || 0),
+            paymentChannel: document.getElementById('m-channel').value,
+            sendEmail: document.getElementById('m-send-email').checked,
+          }),
+        });
+        document.getElementById('manual-form').reset();
+        document.getElementById('manual-backdrop').hidden = true;
+        await loadAllData();
+      } catch (err) {
+        errEl.hidden = false;
+        errEl.textContent = err.message;
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Save Reservation';
+      }
+    });
+
+    // Notifications actions
+    document.getElementById('notif-list').addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-mark-read]');
+      if (!btn) return;
+      await api(`/api/admin/notifications/${encodeURIComponent(btn.getAttribute('data-mark-read'))}/read`, { method: 'POST' });
+      await loadNotifications(false);
+    });
+
+    document.getElementById('btn-read-all').addEventListener('click', async () => {
+      await api('/api/admin/notifications/read-all', { method: 'POST' });
+      await loadNotifications(false);
+    });
+  }
+
+  /* ─── Init ──────────────────────────────────────────────── */
+  document.addEventListener('DOMContentLoaded', async () => {
+    wireEvents();
+    registerServiceWorker();
+    try {
+      await checkAuth();
+    } catch (err) {
+      const errEl = document.getElementById('auth-error');
+      errEl.hidden = false;
+      errEl.textContent = err.message;
+    }
+  });
+})();

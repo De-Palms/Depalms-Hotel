@@ -289,15 +289,71 @@
     subs.forEach(sub => {
       pills.push(`<button class="menu-subcategory-pill${activeSubcategory === sub ? ' is-active' : ''}" data-sub="${escapeAttr(sub)}">${escapeHTML(sub)}</button>`);
     });
-    bar.innerHTML = `<div class="menu-subcategory-pills">${pills.join('')}</div>`;
+
+    bar.innerHTML = `
+      <div class="menu-subcategory-wrap">
+        <button type="button" class="menu-sub-scroll-btn" data-sub-prev aria-label="Scroll subcategories left">‹</button>
+        <div class="menu-subcategory-scroller">
+          <div class="menu-subcategory-pills">${pills.join('')}</div>
+        </div>
+        <button type="button" class="menu-sub-scroll-btn" data-sub-next aria-label="Scroll subcategories right">›</button>
+      </div>
+      <div class="menu-subcategory-hint">
+        <span>Subcategories</span>
+        <span>Slide bar ↔</span>
+      </div>
+    `;
+
+    const wrap = bar.querySelector('.menu-subcategory-wrap');
+    const scroller = bar.querySelector('.menu-subcategory-pills');
+    const prevBtn = bar.querySelector('[data-sub-prev]');
+    const nextBtn = bar.querySelector('[data-sub-next]');
+
+    const updateScrollState = () => {
+      if (!scroller || !wrap) return;
+      const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+      const hasOverflow = maxScroll > 4;
+      const canLeft = scroller.scrollLeft > 4;
+      const canRight = scroller.scrollLeft < maxScroll - 4;
+      wrap.classList.toggle('has-overflow', hasOverflow);
+      wrap.classList.toggle('can-scroll-left', canLeft);
+      wrap.classList.toggle('can-scroll-right', canRight);
+      if (prevBtn) {
+        prevBtn.hidden = !hasOverflow;
+        prevBtn.disabled = !canLeft;
+      }
+      if (nextBtn) {
+        nextBtn.hidden = !hasOverflow;
+        nextBtn.disabled = !canRight;
+      }
+    };
+
+    if (prevBtn) {
+      prevBtn.addEventListener('click', () => {
+        scroller.scrollBy({ left: -180, behavior: 'smooth' });
+      });
+    }
+    if (nextBtn) {
+      nextBtn.addEventListener('click', () => {
+        scroller.scrollBy({ left: 180, behavior: 'smooth' });
+      });
+    }
+    scroller.addEventListener('scroll', updateScrollState, { passive: true });
+    window.addEventListener('resize', updateScrollState, { passive: true });
 
     bar.querySelectorAll('.menu-subcategory-pill').forEach(btn => {
       btn.addEventListener('click', () => {
         activeSubcategory = btn.dataset.sub;
         renderSubcategoryPills();
         renderMenu();
+        const activeBtn = bar.querySelector('.menu-subcategory-pill.is-active');
+        if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+          activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        }
       });
     });
+
+    requestAnimationFrame(updateScrollState);
   }
 
   function renderMenu() {

@@ -47,6 +47,35 @@
     return '';
   }
 
+  function formatNaira(amount) {
+    const n = Number(amount);
+    if (!Number.isFinite(n)) return '';
+    return `₦${Math.round(n).toLocaleString('en-NG')}`;
+  }
+
+  function getActiveRoomDisplayPrice(room) {
+    const normal = Number(room.normalRate ?? room.price ?? 0);
+    const discount = room.discountRate != null ? Number(room.discountRate) : null;
+    const isDiscountActive = room.activeRateType === 'discount' && Number.isFinite(discount) && discount > 0 && discount < normal;
+    return {
+      normal,
+      discount,
+      isDiscountActive,
+      effective: isDiscountActive ? discount : normal,
+      formattedEffective: isDiscountActive ? formatNaira(discount) : (room.formattedPrice || formatNaira(normal)),
+      formattedNormal: formatNaira(normal),
+    };
+  }
+
+  function renderRoomPriceMarkup(room) {
+    const info = getActiveRoomDisplayPrice(room);
+    if (!info.effective) return '';
+    if (info.isDiscountActive) {
+      return `<span class="room-price-wrap" data-room-price><del class="room-price-old">${info.formattedNormal}</del><span class="room-price-tag">${info.formattedEffective}<small>/night</small></span></span>`;
+    }
+    return `<span class="room-price-wrap" data-room-price><span class="room-price-tag">${info.formattedEffective}<small>/night</small></span></span>`;
+  }
+
   const roomsContainer = document.querySelector('[data-rooms]');
   if (roomsContainer && data.rooms) {
     roomsContainer.innerHTML = data.rooms.map((room, index) => {
@@ -71,13 +100,56 @@
       const featuresMarkup = featureList.map((f) => `<span class="room-feature">${getFeatureIcon(f)}<span>${f}</span></span>`).join('');
 
       // Prefilled WhatsApp booking message specifically naming this room with rate
-      const rateSuffix = room.formattedPrice ? ` (${room.formattedPrice}/night)` : '';
+      const priceInfo = getActiveRoomDisplayPrice(room);
+      const rateSuffix = priceInfo.formattedEffective ? ` (${priceInfo.formattedEffective}/night)` : '';
       const roomBookingMsg = `Hello De Palms, I would like to book the ${room.name}${rateSuffix}.`;
       const roomWhatsAppUrl = createWhatsAppLink(roomBookingMsg);
-      const priceMarkup = room.formattedPrice ? `<span class="room-price-tag">${room.formattedPrice}<small>/night</small></span>` : '';
+      const priceMarkup = renderRoomPriceMarkup(room);
+      const slugAttr = room.slug ? ` data-room-slug="${room.slug}"` : '';
+      const hiddenAttr = room.isActive === false ? ' hidden' : '';
 
-      return `<article class="room-card">${mediaContent}<div class="room-meta"><div><div class="room-header-row"><h3><a class="room-title-link" href="${roomWhatsAppUrl}" target="_blank" rel="noreferrer" aria-label="Book ${room.name} on WhatsApp">${room.name}</a></h3>${priceMarkup}</div><p class="lede">${room.description}</p><div class="room-features">${featuresMarkup}</div></div><a class="room-link" href="${roomWhatsAppUrl}" target="_blank" rel="noreferrer" aria-label="Book ${room.name} on WhatsApp">↗</a></div></article>`;
+      return `<article class="room-card"${slugAttr}${hiddenAttr}>${mediaContent}<div class="room-meta"><div><div class="room-header-row"><h3><a class="room-title-link" href="${roomWhatsAppUrl}" target="_blank" rel="noreferrer" aria-label="Book ${room.name} on WhatsApp">${room.name}</a></h3>${priceMarkup}</div><p class="lede">${room.description}</p><div class="room-features">${featuresMarkup}</div></div><a class="room-link" href="${roomWhatsAppUrl}" target="_blank" rel="noreferrer" aria-label="Book ${room.name} on WhatsApp">↗</a></div></article>`;
     }).join('');
+
+    // Hydrate live normal/discount room prices from D1 backend when available
+    fetch('/api/rooms/prices', { headers: { Accept: 'application/json' } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        const items = payload && Array.isArray(payload.rooms) ? payload.rooms : [];
+        if (!items.length) return;
+        const bySlug = new Map(items.map((item) => [item.slug, item]));
+        roomsContainer.querySelectorAll('.room-card[data-room-slug]').forEach((card) => {
+          const slug = card.getAttribute('data-room-slug');
+          const live = bySlug.get(slug);
+          if (!live) return;
+
+          if (live.isActive === false) {
+            card.hidden = true;
+            return;
+          }
+          card.hidden = false;
+
+          const updatedRoom = {
+            name: live.name || slug,
+            normalRate: live.normalRate,
+            discountRate: live.discountRate,
+            activeRateType: live.activeRateType,
+          };
+          const priceSlot = card.querySelector('[data-room-price]');
+          if (priceSlot) {
+            priceSlot.outerHTML = renderRoomPriceMarkup(updatedRoom);
+          }
+
+          const info = getActiveRoomDisplayPrice(updatedRoom);
+          const rateSuffix = info.formattedEffective ? ` (${info.formattedEffective}/night)` : '';
+          const updatedWaUrl = createWhatsAppLink(`Hello De Palms, I would like to book the ${updatedRoom.name}${rateSuffix}.`);
+          const titleLink = card.querySelector('.room-title-link');
+          const cardLink = card.querySelector('.room-link');
+          if (titleLink) titleLink.href = updatedWaUrl;
+          if (cardLink) cardLink.href = updatedWaUrl;
+        });
+      })
+      .catch(() => { /* Static fallback remains rendered */ });
 
     document.querySelectorAll('[data-video-toggle]').forEach((btn) => {
       btn.addEventListener('click', (e) => {

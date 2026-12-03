@@ -1,0 +1,22 @@
+{
+  "name": "De Palms Front Desk",
+  "short_name": "De Palms Desk",
+  "description": "Front desk reservations, payments, and room pricing for De Palms Hotel.",
+  "start_url": "/admin/",
+  "scope": "/admin/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#174c3b",
+  "icons": [
+    {
+      "src": "/assets/logo/android-chrome-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/assets/logo/android-chrome-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

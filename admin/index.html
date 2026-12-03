@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#174c3b">
+  <link rel="manifest" href="/admin/manifest.webmanifest">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" href="/assets/logo/apple-touch-icon.png" sizes="180x180">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/admin/admin.css?v=1">
+  <title>Front Desk | De Palms Hotel</title>
+</head>
+
+<body>
+  <!-- Auth / First-Time Admin Setup -->
+  <section class="auth-wrap" id="auth-screen">
+    <div class="auth-card">
+      <p class="auth-kicker">De Palms Hotel · Front Desk</p>
+      <h1 class="auth-title" id="auth-title">Staff Sign In</h1>
+      <p class="auth-sub" id="auth-sub">Sign in to manage reservations, payments, and room rates.</p>
+      <div class="msg-banner msg-banner--err" id="auth-error" hidden></div>
+
+      <form id="auth-form">
+        <div class="field" id="auth-name-field" hidden>
+          <label for="auth-name">Full Name</label>
+          <input class="input" id="auth-name" type="text" placeholder="Front Desk Manager">
+        </div>
+        <div class="field">
+          <label for="auth-email">Staff Email</label>
+          <input class="input" id="auth-email" type="email" required placeholder="frontdesk@depalmshotel.com">
+        </div>
+        <div class="field">
+          <label for="auth-password">Password</label>
+          <input class="input" id="auth-password" type="password" required minlength="8" placeholder="••••••••">
+        </div>
+        <button class="btn" style="width:100%;" type="submit" id="auth-submit">Sign In</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Main Front Desk App -->
+  <div id="app-shell" hidden>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-brand">
+          <img src="/assets/logo/Logo-icon.png" alt="">
+          <div>
+            <strong>De Palms Front Desk</strong>
+            <span id="staff-identity">Staff</span>
+          </div>
+        </div>
+
+        <nav class="topbar-nav" aria-label="Front desk sections">
+          <button type="button" class="nav-tab is-active" data-tab="reservations">Reservations</button>
+          <button type="button" class="nav-tab" data-tab="pricing">Room Pricing</button>
+          <button type="button" class="nav-tab" data-tab="notifications">Alerts <span id="nav-unread-badge"></span></button>
+        </nav>
+
+        <div class="topbar-actions">
+          <button type="button" class="btn btn--top" id="btn-enable-alerts">Enable Sound &amp; Alerts</button>
+          <button type="button" class="btn btn--top" id="btn-test-tone" title="Play loud front desk alarm tone">Test Tone</button>
+          <button type="button" class="btn btn--top" id="btn-logout">Sign Out</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main">
+      <!-- KPI Strip -->
+      <section class="kpi-strip" aria-label="Daily overview">
+        <div class="kpi-box"><span class="kpi-label">Total Bookings</span><strong class="kpi-val" id="kpi-total">0</strong></div>
+        <div class="kpi-box"><span class="kpi-label">Confirmed</span><strong class="kpi-val" id="kpi-confirmed">0</strong></div>
+        <div class="kpi-box"><span class="kpi-label">Pending Pay</span><strong class="kpi-val" id="kpi-pending">0</strong></div>
+        <div class="kpi-box"><span class="kpi-label">Arrivals Today</span><strong class="kpi-val" id="kpi-arrivals">0</strong></div>
+        <div class="kpi-box"><span class="kpi-label">Departures Today</span><strong class="kpi-val" id="kpi-departures">0</strong></div>
+      </section>
+
+      <!-- TAB 1: Reservations Table -->
+      <section class="panel" id="tab-reservations">
+        <div class="toolbar">
+          <div class="toolbar-filters">
+            <input class="input" id="filter-search" type="search" placeholder="Search ref, name, phone, email, room #...">
+            <select class="select" id="filter-status">
+              <option value="all">All Statuses</option>
+              <option value="confirmed">Confirmed</option>
+              <option value="pending_payment">Pending Payment</option>
+              <option value="manual_review">Manual Review</option>
+              <option value="cancelled">Cancelled</option>
+              <option value="expired">Expired</option>
+            </select>
+            <select class="select" id="filter-source">
+              <option value="all">All Sources</option>
+              <option value="online">Website</option>
+              <option value="front_desk">Front Desk</option>
+            </select>
+            <button type="button" class="btn btn--outline" id="btn-refresh-res">Refresh</button>
+          </div>
+          <button type="button" class="btn" id="btn-new-manual">+ New Manual Reservation</button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="res-table">
+            <thead>
+              <tr>
+                <th>Ref</th>
+                <th>Guest Name</th>
+                <th>Room</th>
+                <th>In Date</th>
+                <th>Out Date</th>
+                <th>Amount Paid</th>
+                <th>Balance</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="reservations-tbody">
+              <tr><td colspan="8" style="padding:24px;text-align:center;color:var(--muted);">Loading reservations…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 2: Room Pricing Editor -->
+      <section class="panel" id="tab-pricing" hidden>
+        <div class="toolbar">
+          <div>
+            <strong>Room Pricing &amp; Promo Rates</strong>
+            <div style="font-size:0.82rem;color:var(--muted);">Updates apply immediately to the website Rooms section and AI booking quotes.</div>
+          </div>
+        </div>
+        <div class="pricing-grid" id="pricing-grid"></div>
+      </section>
+
+      <!-- TAB 3: Notifications -->
+      <section class="panel" id="tab-notifications" hidden>
+        <div class="toolbar">
+          <strong>Front Desk Alert Log</strong>
+          <button type="button" class="btn btn--outline btn--sm" id="btn-read-all">Mark All Read</button>
+        </div>
+        <div class="notif-list" id="notif-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Guest & Reservation Detail Drawer -->
+  <div class="drawer-backdrop" id="detail-backdrop" hidden>
+    <aside class="drawer" role="dialog" aria-modal="true" aria-label="Reservation details">
+      <div class="drawer-head">
+        <h2 id="detail-title">Reservation Details</h2>
+        <button type="button" class="btn btn--top" id="detail-close">Close ×</button>
+      </div>
+      <div class="drawer-body" id="detail-body"></div>
+    </aside>
+  </div>
+
+  <!-- New Manual Reservation Drawer -->
+  <div class="drawer-backdrop" id="manual-backdrop" hidden>
+    <aside class="drawer" role="dialog" aria-modal="true" aria-label="New manual reservation">
+      <div class="drawer-head">
+        <h2>New Manual Reservation</h2>
+        <button type="button" class="btn btn--top" id="manual-close">Close ×</button>
+      </div>
+      <div class="drawer-body">
+        <div class="msg-banner msg-banner--err" id="manual-error" hidden></div>
+        <form id="manual-form">
+          <div class="field">
+            <label for="m-cat">Room Category *</label>
+            <select class="select" id="m-cat" required></select>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="m-qty">No. of Rooms *</label>
+              <input class="input" id="m-qty" type="number" min="1" max="16" value="1" required>
+            </div>
+            <div class="field">
+              <label for="m-room-num">Room Number (Optional)</label>
+              <input class="input" id="m-room-num" type="text" placeholder="e.g. 204">
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="m-checkin">Check-in Date *</label>
+              <input class="input" id="m-checkin" type="date" required>
+            </div>
+            <div class="field">
+              <label for="m-checkout">Check-out Date *</label>
+              <input class="input" id="m-checkout" type="date" required>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="m-name">Guest Full Name *</label>
+              <input class="input" id="m-name" type="text" required placeholder="Full Name">
+            </div>
+            <div class="field">
+              <label for="m-guests">Guests</label>
+              <input class="input" id="m-guests" type="number" min="1" max="20" value="1">
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="m-phone">Phone Number *</label>
+              <input class="input" id="m-phone" type="tel" required placeholder="080...">
+            </div>
+            <div class="field">
+              <label for="m-email">Email Address</label>
+              <input class="input" id="m-email" type="email" placeholder="guest@email.com">
+            </div>
+          </div>
+          <div class="field">
+            <label for="m-special">Special Requests</label>
+            <textarea class="textarea" id="m-special" placeholder="Airport pickup, late check-in, etc."></textarea>
+          </div>
+          <div class="msg-banner" id="manual-quote-box">Select room category and dates to see total.</div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="m-paid">Amount Paid Now (₦)</label>
+              <input class="input" id="m-paid" type="number" min="0" step="100" value="0">
+            </div>
+            <div class="field">
+              <label for="m-channel">Payment Method</label>
+              <select class="select" id="m-channel">
+                <option value="POS / Card">POS / Card</option>
+                <option value="Bank Transfer">Bank Transfer</option>
+                <option value="Cash">Cash</option>
+                <option value="Pay at Hotel">Pay at Hotel</option>
+              </select>
+            </div>
+          </div>
+          <div class="field" style="display:flex;align-items:center;gap:8px;">
+            <input id="m-send-email" type="checkbox" checked style="width:16px;height:16px;">
+            <label for="m-send-email" style="margin:0;cursor:pointer;">Send confirmation email via Resend</label>
+          </div>
+          <button class="btn" style="width:100%;" type="submit" id="manual-submit">Save Reservation</button>
+        </form>
+      </div>
+    </aside>
+  </div>
+
+  <script src="/admin/app.js?v=1"></script>
+</body>
+
+</html>

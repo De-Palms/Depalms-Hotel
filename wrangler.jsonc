@@ -1,0 +1,63 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "depalms-hotel",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-03",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "assets": {
+    "directory": ".",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api/*",
+      "/admin",
+      "/admin/*"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "depalms-hotel-db",
+      "database_id": "fad2a87e-b29f-46a4-9cd1-f4ca2e2d49e2",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "JOBS_QUEUE",
+        "queue": "depalms-jobs"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "depalms-jobs",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 5,
+        "dead_letter_queue": "depalms-jobs-dlq"
+      }
+    ]
+  },
+  "triggers": {
+    "crons": [
+      "*/5 * * * *",
+      "*/15 * * * *"
+    ]
+  },
+  "vars": {
+    "APP_BASE_URL": "https://depalmshotel.com",
+    "HOTEL_TIMEZONE": "Africa/Lagos",
+    "PENDING_HOLD_MINUTES": "30",
+    "SESSION_EXPIRY_HOURS": "72",
+    "GLOBALPAY_MODE": "mock",
+    "GLOBALPAY_BASE_URL": "https://paygw.globalpay.com.ng/globalpay-paymentgateway/api",
+    "RESEND_FROM_EMAIL": "De Palms Hotel <bookings@depalmshotel.com>",
+    "RESEND_TEMPLATE_CONFIRMED": "05daabe2-efcd-46d7-91b5-ed444bf68f25",
+    "RECEPTION_EMAIL": "depalmshotelphc@gmail.com"
+  }
+}

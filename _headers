@@ -1,8 +1,17 @@
 /*
   X-Content-Type-Options: nosniff
+  X-Frame-Options: SAMEORIGIN
+  Referrer-Policy: strict-origin-when-cross-origin
 
 /css/*
   Cache-Control: public, max-age=0, must-revalidate
 
 /js/*
   Cache-Control: public, max-age=0, must-revalidate
+
+/admin/*
+  Cache-Control: no-store
+  X-Frame-Options: DENY
+
+/payment-return.html
+  Cache-Control: no-store

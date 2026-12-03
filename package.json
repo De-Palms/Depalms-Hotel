@@ -6,8 +6,11 @@
   "description": "Static HTML, CSS and JavaScript website for De Palms Hotels with Gemini AI Concierge",
   "scripts": {
     "start": "node dev-server.mjs",
-    "dev": "node dev-server.mjs",
-    "dev:cf": "npx wrangler pages dev . --port 8788",
-    "check": "node --check js/data.js && node --check js/navigation.js && node --check js/smooth-scroll.js && node --check js/hero.js && node --check js/animations.js && node --check js/main.js && node --check js/chat.js && node --check js/promotion.js && node --check functions/api/chat.js && node --check functions/api/promotion.js && node --test tests/promotion.test.mjs"
+    "dev": "npx wrangler dev",
+    "dev:static": "node dev-server.mjs",
+    "deploy": "npx wrangler deploy",
+    "db:migrate:local": "npx wrangler d1 migrations apply depalms-hotel-db --local",
+    "db:migrate:remote": "npx wrangler d1 migrations apply depalms-hotel-db --remote",
+    "check": "node --check js/data.js && node --check js/navigation.js && node --check js/smooth-scroll.js && node --check js/hero.js && node --check js/animations.js && node --check js/main.js && node --check js/chat.js && node --check js/restaurant-menu.js && node --check js/payment-return.js && node --check admin/app.js && node --check admin/sw.js && node --check src/worker.js && node --check src/middleware/security.js && node --check src/utils/http.js && node --check src/utils/crypto.js && node --check src/services/rooms.js && node --check src/services/sessions.js && node --check src/services/reservations.js && node --check src/services/globalpay.js && node --check src/services/payments.js && node --check src/services/email.js && node --check src/services/push.js && node --check src/services/gemini.js && node --check src/queue/consumer.js && node --check src/routes/rooms.js && node --check src/routes/sessions.js && node --check src/routes/reservations.js && node --check src/routes/payments.js && node --check src/routes/chat.js && node --check src/routes/admin.js"
   }
 }

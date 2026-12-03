@@ -195,19 +195,86 @@
   pointer-events: none;
 }
 
-/* ── Subcategory Pills ───────────────────────────────────────── */
+/* ── Subcategory Pills (Single-line Horizontal Slide Bar) ───── */
 .menu-subcategory-bar {
   padding: 12px 0 0;
 }
 
+.menu-subcategory-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.menu-subcategory-scroller {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.menu-subcategory-scroller::before,
+.menu-subcategory-scroller::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 6px;
+  width: 28px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .2s ease;
+  z-index: 2;
+}
+
+.menu-subcategory-scroller::before {
+  left: 0;
+  background: linear-gradient(90deg, rgba(255, 255, 255, .96) 0%, rgba(255, 255, 255, 0) 100%);
+}
+
+.menu-subcategory-scroller::after {
+  right: 0;
+  background: linear-gradient(270deg, rgba(255, 255, 255, .96) 0%, rgba(255, 255, 255, 0) 100%);
+}
+
+.menu-subcategory-wrap.can-scroll-left .menu-subcategory-scroller::before {
+  opacity: 1;
+}
+
+.menu-subcategory-wrap.can-scroll-right .menu-subcategory-scroller::after {
+  opacity: 1;
+}
+
 .menu-subcategory-pills {
   display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scroll-behavior: smooth;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(23, 76, 59, .45) rgba(21, 24, 21, .08);
+  padding-bottom: 6px;
+}
+
+.menu-subcategory-pills::-webkit-scrollbar {
+  height: 3px;
+}
+
+.menu-subcategory-pills::-webkit-scrollbar-track {
+  background: rgba(21, 24, 21, .08);
+}
+
+.menu-subcategory-pills::-webkit-scrollbar-thumb {
+  background: rgba(23, 76, 59, .45);
 }
 
 .menu-subcategory-pill {
-  padding: 5px 13px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 6px 13px;
   border: 1px solid var(--line);
   background: var(--mist);
   color: var(--ink);
@@ -226,6 +293,48 @@
   background: var(--green);
   color: #fff;
   border-color: var(--green);
+}
+
+.menu-sub-scroll-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-bottom: 6px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--green);
+  font: 600 .75rem var(--mono);
+  cursor: pointer;
+  transition: background .2s, color .2s, opacity .2s;
+}
+
+.menu-sub-scroll-btn:hover:not(:disabled) {
+  background: var(--green);
+  color: #fff;
+  border-color: var(--green);
+}
+
+.menu-sub-scroll-btn:disabled {
+  opacity: .28;
+  cursor: default;
+}
+
+.menu-subcategory-hint {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 2px;
+  font: 500 .5rem var(--mono);
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: rgba(23, 76, 59, .75);
+}
+
+.menu-subcategory-wrap.has-overflow + .menu-subcategory-hint {
+  display: flex;
 }
 
 /* ── Container Expansion for Wide Screens ─────────────────────── */

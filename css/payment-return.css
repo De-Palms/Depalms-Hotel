@@ -1,0 +1,202 @@
+/* ═══════════════════════════════════════════════════════════════
+   DE PALMS HOTEL — STANDALONE PAYMENT RETURN PAGE (0px CORNERS)
+   ═══════════════════════════════════════════════════════════════ */
+
+.pay-return-main {
+  min-height: calc(100vh - 220px);
+  padding: 130px 0 80px;
+  background: var(--mist);
+}
+
+.pay-return-card {
+  max-width: 720px;
+  margin: 0 auto;
+  background: #fff;
+  border: 1px solid var(--line);
+}
+
+.pay-return-head {
+  padding: 32px 32px 24px;
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+}
+
+.pay-return-head--confirmed {
+  border-top: 4px solid var(--green);
+}
+
+.pay-return-head--processing {
+  border-top: 4px solid #b45309;
+}
+
+.pay-return-head--failed,
+.pay-return-head--expired {
+  border-top: 4px solid #991b1b;
+}
+
+.pay-return-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pay-return-badge {
+  display: inline-block;
+  padding: 4px 10px;
+  background: var(--green);
+  color: #fff;
+  font: 500 0.62rem var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.pay-return-badge--warn {
+  background: #92400e;
+}
+
+.pay-return-badge--danger {
+  background: #991b1b;
+}
+
+.pay-return-title {
+  margin-top: 16px;
+  font-size: clamp(2.4rem, 5vw, 3.8rem);
+  line-height: 0.94;
+}
+
+.pay-return-body {
+  padding: 28px 32px 32px;
+}
+
+.pay-notice {
+  padding: 14px 16px;
+  margin-bottom: 22px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--green);
+  background: var(--mist);
+  font-size: 0.88rem;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.pay-notice--warn {
+  border-left-color: #b45309;
+  background: #fffbeb;
+}
+
+.pay-notice--danger {
+  border-left-color: #991b1b;
+  background: #fef2f2;
+}
+
+.pay-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 16px 24px;
+  padding: 20px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.pay-field-label {
+  display: block;
+  font: 500 0.58rem var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(21, 24, 21, 0.55);
+  margin-bottom: 4px;
+}
+
+.pay-field-val {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pay-rooms-list {
+  margin-top: 18px;
+}
+
+.pay-room-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  font-size: 0.9rem;
+  border-bottom: 1px dashed var(--line);
+}
+
+.pay-total-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-top: 16px;
+  padding-top: 12px;
+  font: 600 1.2rem var(--mono);
+  color: var(--green);
+}
+
+.pay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 26px;
+}
+
+.pay-btn-secondary {
+  display: inline-flex;
+  min-height: 52px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 21px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink);
+  font: 500 0.66rem var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.pay-btn-secondary:hover {
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.pay-mock-box {
+  margin-top: 24px;
+  padding: 18px;
+  border: 1px dashed var(--green);
+  background: var(--mist);
+}
+
+.pay-mock-box h3 {
+  margin: 0 0 6px;
+  font: 600 0.72rem var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--green);
+}
+
+.pay-mock-box p {
+  margin: 0 0 14px;
+  font-size: 0.84rem;
+  color: rgba(21, 24, 21, 0.75);
+}
+
+@media (max-width: 640px) {
+  .pay-return-main {
+    padding: 105px 0 60px;
+  }
+
+  .pay-return-head,
+  .pay-return-body {
+    padding: 22px 18px;
+  }
+
+  .pay-summary-grid {
+    grid-template-columns: 1fr;
+  }
+}

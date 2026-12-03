@@ -1,27 +1,33 @@
 /**
  * ══════════════════════════════════════════════════════════════
- * DE PALMS HOTEL — AI CONCIERGE CHAT WIDGET
- * Architectural Design Language with Gemini 3.1 Flash Lite
+ * DE PALMS HOTEL — AI CONCIERGE CHAT WIDGET (D1-BACKED)
  * ──────────────────────────────────────────────────────────────
- * • Strict scroll isolation to the chat stream
- * • Architectural cards with deep green left bar
- * • Reference badge pills ([**DP-XXXXXX**])
- * • 2x2 Clean reservation voucher (no guest-facing logging footer)
- * • Quick action suggestion chips (Airport pickup, Early check-in, Dining menu)
- * • Graceful fallback card linking directly to WhatsApp and Phone
- * • 30-minute session persistence across page navigations
+ * • Authoritative server-side persistence via D1 (/api/chat/*)
+ * • localStorage used strictly as a fast render cache
+ * • Structured quote, reservation & verified GlobalPay payment cards
+ * • Non-AI guided booking fallback when Gemini is unavailable
  * ══════════════════════════════════════════════════════════════
  */
 (() => {
   'use strict';
 
-  const API_ENDPOINT = '/api/chat';
-  const STORAGE_KEY = 'dp_chat_session_v3';
-  const SESSION_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes
+  const CHAT_ENDPOINT = '/api/chat/message';
+  const SESSION_ENDPOINT = '/api/chat/session';
+  const MESSAGES_ENDPOINT = '/api/chat/messages';
+  const ROOMS_PRICES_ENDPOINT = '/api/rooms/prices';
+  const AVAILABILITY_ENDPOINT = '/api/rooms/availability';
+  const RESERVATIONS_ENDPOINT = '/api/reservations';
+  const CACHE_KEY = 'dp_chat_cache_v4';
+
+  const WELCOME_TEXT =
+    'Warm welcome to De Palms Hotel Port Harcourt! 🛎️\n\nI can help you check live room availability, see current rates, and complete your reservation right here.';
 
   /* ─── State ─────────────────────────────────────────────── */
 
   let chatHistory = [];
+  let currentSession = null;
+  let activeReservation = null;
+  let cachedRooms = [];
   let isWaiting = false;
   let isOpen = false;
   let greetPopTimer = null;
@@ -38,19 +44,22 @@
     whatsapp: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2m.01 1.67c2.2 0 4.26.86 5.82 2.42a8.23 8.23 0 0 1 2.41 5.83c0 4.54-3.7 8.24-8.24 8.24-1.45 0-2.87-.38-4.12-1.1l-.3-.17-3.12.82.83-3.04-.19-.3a8.21 8.21 0 0 1-1.26-4.44c0-4.54 3.7-8.24 8.24-8.24m4.52 11.66c-.25-.13-1.47-.72-1.7-.81-.23-.08-.39-.13-.56.13-.17.25-.64.81-.79.97-.14.17-.29.19-.54.06-.25-.13-1.06-.39-2.02-1.25-.75-.67-1.26-1.5-1.4-1.75-.15-.25-.02-.39.11-.51.11-.11.25-.29.38-.44.12-.14.17-.25.25-.42.08-.17.04-.31-.02-.44-.06-.13-.56-1.35-.77-1.85-.2-.49-.4-.42-.56-.43h-.47c-.17 0-.44.06-.67.31-.23.25-.88.86-.88 2.1 0 1.23.9 2.43 1.02 2.6.13.16 1.77 2.7 4.28 3.79.6.26 1.07.41 1.44.53.6.19 1.15.17 1.58.1.48-.07 1.47-.6 1.68-1.18.21-.58.21-1.07.15-1.18-.06-.11-.22-.18-.47-.3z"/></svg>',
     checkDouble: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L7 17l-5-5"/><path d="M22 10l-7.5 7.5-1.5-1.5"/></svg>',
     bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/><circle cx="12" cy="3" r="1" fill="currentColor"/></svg>',
-    paperclip: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l7.88-7.87"/></svg>',
   };
 
   /* ─── Helpers ────────────────────────────────────────────── */
 
   function esc(text) {
     const d = document.createElement('div');
-    d.textContent = text || '';
+    d.textContent = text == null ? '' : String(text);
     return d.innerHTML;
   }
 
-  function timeStr() {
-    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  function timeStr(isoStr) {
+    const dt = isoStr ? new Date(isoStr.includes('T') ? isoStr : `${isoStr}Z`) : new Date();
+    if (isNaN(dt.getTime())) {
+      return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+    return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
 
   function sessionDateStr() {
@@ -59,39 +68,35 @@
     return `TODAY • ${t} GMT+1`;
   }
 
-  /* ─── Session Persistence (30 Minutes) ───────────────────── */
+  function formatNaira(amount) {
+    const n = Number(amount);
+    if (!Number.isFinite(n)) return '₦0';
+    return `₦${Math.round(n).toLocaleString('en-NG')}`;
+  }
 
-  function loadSavedSession() {
+  /* ─── Local Render Cache (Not Source of Truth) ──────────── */
+
+  function loadRenderCache() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(CACHE_KEY);
       if (!raw) return null;
       const data = JSON.parse(raw);
-      if (!data || !data.lastActive || !Array.isArray(data.history)) return null;
-
-      const elapsed = Date.now() - data.lastActive;
-      if (elapsed < SESSION_TIMEOUT_MS) {
-        return data;
-      }
-      localStorage.removeItem(STORAGE_KEY);
-    } catch (e) {
-      console.warn('[Session] Load error:', e);
+      return Array.isArray(data?.history) ? data.history : null;
+    } catch {
+      return null;
     }
-    return null;
   }
 
-  function saveCurrentSession() {
+  function saveRenderCache() {
     try {
-      const data = {
-        history: chatHistory,
-        lastActive: Date.now(),
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-    } catch (e) {
-      console.warn('[Session] Save error:', e);
-    }
+      localStorage.setItem(CACHE_KEY, JSON.stringify({
+        history: chatHistory.slice(-40),
+        cachedAt: Date.now(),
+      }));
+    } catch { /* ignore quota errors */ }
   }
 
-  /* ─── Inject Widget HTML (Matching Image 2 Reference) ────── */
+  /* ─── Inject Widget HTML ────────────────────────────────── */
 
   function injectWidget() {
     const root = document.createElement('div');
@@ -99,7 +104,6 @@
     root.setAttribute('data-lenis-prevent', 'true');
 
     root.innerHTML = `
-      <!-- Floating Greeting Popout -->
       <div class="dp-greet-pop is-hidden" id="dp-greet-pop" role="alert">
         <button class="dp-greet-close" id="dp-greet-close" aria-label="Close greeting">×</button>
         <div class="dp-greet-body">
@@ -109,22 +113,18 @@
           </div>
           <div class="dp-greet-content">
             <div class="dp-greet-title">De Palms Concierge</div>
-            <div class="dp-greet-msg">Warm welcome to De Palms Hotel Port Harcourt! How may we assist your stay or reservation today?</div>
+            <div class="dp-greet-msg">Warm welcome to De Palms Hotel Port Harcourt! Check room availability or book directly in chat.</div>
           </div>
         </div>
       </div>
 
-      <!-- Launcher Button -->
       <button class="dp-launcher" id="dp-launcher" aria-label="Open De Palms Hotel Live Concierge Chat">
         <div class="dp-launcher-pip" title="Online"></div>
         ${ICON.chat}
         ${ICON.close}
       </button>
 
-      <!-- Architectural Floating Chat Card -->
       <div class="dp-card" id="dp-card" role="dialog" aria-modal="true" aria-label="De Palms Concierge Chat" data-lenis-prevent="true">
-
-        <!-- Luxury Dark Green Header -->
         <div class="dp-header">
           <div class="dp-header-brand" id="dp-header-brand" title="De Palms Hotel Port Harcourt">
             <div class="dp-header-avatar">
@@ -155,28 +155,25 @@
           </div>
         </div>
 
-        <!-- Architectural Grid Messages Stream -->
         <div class="dp-messages" id="dp-messages" data-lenis-prevent="true">
           <div class="dp-date-badge">
             <span id="dp-session-date">${sessionDateStr()}</span>
           </div>
         </div>
 
-        <!-- Quick Suggestion Action Chips (Above Input) -->
         <div class="dp-chips-bar" id="dp-chips-bar">
-          <button type="button" class="dp-chip-btn" data-text="Can you arrange airport pickup from Port Harcourt Airport?">AIRPORT PICKUP?</button>
-          <button type="button" class="dp-chip-btn" data-text="What is your early check-in policy?">EARLY CHECK-IN</button>
-          <button type="button" class="dp-chip-btn" data-text="Could you share the dining and room service menu?">DINING MENU</button>
+          <button type="button" class="dp-chip-btn" data-text="What rooms and prices are currently available?">ROOM RATES</button>
+          <button type="button" class="dp-chip-btn" data-text="I would like to check room availability and book a stay.">BOOK A ROOM</button>
+          <button type="button" class="dp-chip-btn" data-text="What is your check-in and check-out policy?">CHECK-IN INFO</button>
         </div>
 
-        <!-- Boxy Bottom Input Bar with Micro-Text -->
         <form class="dp-input-bar" id="dp-chat-form">
           <div class="dp-input-row">
             <input
               type="text"
               class="dp-chat-input"
               id="dp-chat-input"
-              placeholder="Type a message..."
+              placeholder="Ask about rooms, dates, or booking..."
               autocomplete="off"
             />
             <button type="submit" class="dp-send-btn" id="dp-send" title="Transmit message" aria-label="Send">
@@ -184,8 +181,8 @@
             </button>
           </div>
           <div class="dp-input-micro">
-            <span>PRESS [ENTER] TO TRANSMIT</span>
-            <span>END-TO-END ENCRYPTED CONCIERGE</span>
+            <span>PRESS [ENTER] TO SEND</span>
+            <span>D1 PERSISTED CONCIERGE</span>
           </div>
         </form>
       </div>
@@ -214,37 +211,21 @@
     $sendBtn    = document.getElementById('dp-send');
   }
 
-  /* ─── Scroll Isolation Enforcement ──────────────────────── */
+  /* ─── Scroll Isolation ──────────────────────────────────── */
 
   function setupScrollIsolation() {
     if (!$card || !$messages) return;
-
-    // Strict wheel event isolation
     $card.addEventListener('wheel', (e) => {
       e.stopPropagation();
-
-      const delta = e.deltaY;
-      const { scrollTop, scrollHeight, clientHeight } = $messages;
-      const maxScroll = scrollHeight - clientHeight;
-
-      if (maxScroll > 0) {
-        $messages.scrollTop += delta;
-      }
-
+      const maxScroll = $messages.scrollHeight - $messages.clientHeight;
+      if (maxScroll > 0) $messages.scrollTop += e.deltaY;
       e.preventDefault();
     }, { passive: false });
-
-    // Touch event isolation
-    $card.addEventListener('touchmove', (e) => {
-      e.stopPropagation();
-    }, { passive: true });
+    $card.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
   }
-
-  /* ─── Widget Toggle ─────────────────────────────────────── */
 
   function toggleWidget(forceState) {
     isOpen = typeof forceState === 'boolean' ? forceState : !isOpen;
-
     if (isOpen) {
       $card.classList.add('is-open');
       $launcher.classList.add('is-open');
@@ -259,76 +240,296 @@
     }
   }
 
-  /* ─── Format Bank Accounts Card ─────────────────────────── */
+  /* ─── Structured Verified Cards ─────────────────────────── */
 
-  function formatBankCardHtml() {
+  function renderQuoteCard(quote) {
+    if (!quote || !Array.isArray(quote.items)) return '';
+    const lines = quote.items
+      .map(
+        (i) => `
+          <div class="dp-struct-line">
+            <span>${esc(i.quantity)}× ${esc(i.name)} (${esc(i.nights)} night${i.nights > 1 ? 's' : ''})</span>
+            <strong>${esc(i.formattedSubtotal)}</strong>
+          </div>`
+      )
+      .join('');
+
     return `
-      <div class="dp-bank-card">
-        <div class="dp-bank-card-title">
-          🏦 De Palms Hotel Official Accounts
+      <div class="dp-struct-card">
+        <div class="dp-struct-head">
+          <span class="dp-struct-title">Booking Quote</span>
+          <span class="dp-struct-badge">${esc(quote.nights)} NIGHT${quote.nights > 1 ? 'S' : ''}</span>
         </div>
-        <div class="dp-bank-item">
-          <div class="dp-bank-name">1. Wema Bank</div>
-          <div class="dp-bank-acc">
-            <span>9379542204</span>
-            <button type="button" onclick="navigator.clipboard && navigator.clipboard.writeText('9379542204'); this.textContent='COPIED ✓'; setTimeout(()=>this.textContent='COPY', 2000);">COPY</button>
+        <div class="dp-struct-grid">
+          <div>
+            <span class="dp-struct-field-label">CHECK-IN</span>
+            <span class="dp-struct-field-val">${esc(quote.checkIn)}</span>
           </div>
-          <div class="dp-bank-holder">Account Name: DePalms Hotel</div>
+          <div>
+            <span class="dp-struct-field-label">CHECK-OUT</span>
+            <span class="dp-struct-field-val">${esc(quote.checkOut)}</span>
+          </div>
         </div>
-        <div class="dp-bank-item">
-          <div class="dp-bank-name">2. Zenith Bank</div>
-          <div class="dp-bank-acc">
-            <span>1221641025</span>
-            <button type="button" onclick="navigator.clipboard && navigator.clipboard.writeText('1221641025'); this.textContent='COPIED ✓'; setTimeout(()=>this.textContent='COPY', 2000);">COPY</button>
-          </div>
-          <div class="dp-bank-holder">Account Name: De Palms Hotel Limited</div>
+        <div class="dp-struct-lines">${lines}</div>
+        <div class="dp-struct-total">
+          <span>TOTAL</span>
+          <span>${esc(quote.formattedTotalAmount)}</span>
         </div>
       </div>
     `;
   }
 
-  /* ─── Clean 2x2 Reservation Voucher (Matching Image 2) ───── */
+  function renderReservationCard(res, paymentLink) {
+    if (!res) return '';
+    const status = String(res.status || 'pending_payment').toUpperCase().replace(/_/g, ' ');
+    const payStatus = String(res.paymentStatus || 'not_started').toUpperCase().replace(/_/g, ' ');
+    const badgeCls =
+      res.status === 'confirmed'
+        ? 'dp-struct-badge'
+        : res.status === 'expired' || res.status === 'cancelled'
+          ? 'dp-struct-badge dp-struct-badge--danger'
+          : 'dp-struct-badge dp-struct-badge--warn';
 
-  function buildVoucher(b) {
+    const roomLines = (res.rooms || [])
+      .map(
+        (r) => `
+          <div class="dp-struct-line">
+            <span>${esc(r.quantity)}× ${esc(r.name)}</span>
+            <strong>${esc(r.formattedSubtotal)}</strong>
+          </div>`
+      )
+      .join('');
+
+    const checkoutUrl = paymentLink?.checkoutUrl || res.latestPayment?.checkoutUrl || '';
+    const canPay = res.status === 'pending_payment' && Boolean(checkoutUrl);
+
+    const payAction = canPay
+      ? `<a class="dp-pay-btn" href="${esc(checkoutUrl)}" target="_blank" rel="noopener noreferrer">PROCEED TO GLOBALPAY PAYMENT →</a>`
+      : '';
+
     return `
-      <div class="dp-voucher">
-        <div class="dp-voucher-header">
-          <div class="dp-voucher-title">
-            <span class="dp-voucher-bell">🛎️</span>
-            <span>DE PALMS RESERVATION</span>
-          </div>
-          <span class="dp-voucher-ref">${esc(b.bookingId)}</span>
+      <div class="dp-struct-card" data-res-card="${esc(res.bookingReference)}">
+        <div class="dp-struct-head">
+          <span class="dp-struct-title">REF: ${esc(res.bookingReference)}</span>
+          <span class="${badgeCls}">${esc(status)}</span>
         </div>
-        <div class="dp-voucher-body">
-          <div class="dp-voucher-row">
-            <div class="dp-voucher-col">
-              <span class="dp-voucher-label">GUEST</span>
-              <span class="dp-voucher-val">${esc(b.guestName)}</span>
-            </div>
-            <div class="dp-voucher-col">
-              <span class="dp-voucher-label">ROOM CATEGORY</span>
-              <span class="dp-voucher-val">${esc(b.roomType)}</span>
-            </div>
+        <div class="dp-struct-grid">
+          <div>
+            <span class="dp-struct-field-label">GUEST</span>
+            <span class="dp-struct-field-val">${esc(res.guestName)}</span>
           </div>
-          <div class="dp-voucher-divider"></div>
-          <div class="dp-voucher-row">
-            <div class="dp-voucher-col">
-              <span class="dp-voucher-label">TOTAL BILL</span>
-              <span class="dp-voucher-val dp-voucher-val--total">${esc(b.totalBill || 'N/A')}</span>
-            </div>
-            <div class="dp-voucher-col">
-              <span class="dp-voucher-label">PAYMENT PREFERENCE</span>
-              <span class="dp-voucher-val">
-                <span class="dp-voucher-badge">${esc(b.paymentPreference || 'PAY LATER')}</span>
-              </span>
-            </div>
+          <div>
+            <span class="dp-struct-field-label">PAYMENT</span>
+            <span class="dp-struct-field-val">${esc(payStatus)}</span>
+          </div>
+          <div>
+            <span class="dp-struct-field-label">CHECK-IN</span>
+            <span class="dp-struct-field-val">${esc(res.checkInDate)}</span>
+          </div>
+          <div>
+            <span class="dp-struct-field-label">CHECK-OUT</span>
+            <span class="dp-struct-field-val">${esc(res.checkOutDate)}</span>
           </div>
         </div>
+        ${roomLines ? `<div class="dp-struct-lines">${roomLines}</div>` : ''}
+        <div class="dp-struct-total">
+          <span>TOTAL BILL</span>
+          <span>${esc(res.formattedTotalAmount)}</span>
+        </div>
+        <div class="dp-struct-actions">
+          ${payAction}
+          <button type="button" class="dp-status-btn" data-refresh-status="${esc(res.bookingReference)}">CHECK PAYMENT STATUS ↻</button>
+        </div>
+        ${res.status === 'pending_payment' ? '<div class="dp-struct-note">Room inventory is held for 30 minutes while awaiting payment verification.</div>' : ''}
       </div>
     `;
   }
 
-  /* ─── Graceful Fallback Card on Error (Direct to WA / Call) ── */
+  function renderCardsHtml(cards) {
+    if (!Array.isArray(cards) || cards.length === 0) return '';
+
+    // Avoid rendering duplicate reservation card if payment_link card in same turn already carries the updated reservation
+    const hasPaymentLinkCard = cards.some((c) => c.type === 'payment_link' && c.reservation);
+
+    return cards
+      .map((card) => {
+        if (card.type === 'quote') return renderQuoteCard(card.quote);
+        if (card.type === 'reservation') {
+          if (hasPaymentLinkCard) return '';
+          return renderReservationCard(card.reservation, null);
+        }
+        if (card.type === 'payment_link') {
+          return renderReservationCard(card.reservation || activeReservation, card.paymentLink);
+        }
+        if (card.type === 'payment_status') {
+          return renderReservationCard(card.reservation || activeReservation, null);
+        }
+        return '';
+      })
+      .join('');
+  }
+
+  /* ─── Inline Non-AI Guided Fallback (SRS §7.3) ──────────── */
+
+  async function ensureRoomsLoaded() {
+    if (cachedRooms.length > 0) return cachedRooms;
+    try {
+      const res = await fetch(ROOMS_PRICES_ENDPOINT, { headers: { Accept: 'application/json' } });
+      if (res.ok) {
+        const payload = await res.json();
+        cachedRooms = (payload.rooms || []).filter((r) => r.isActive);
+      }
+    } catch { /* ignore */ }
+    return cachedRooms;
+  }
+
+  function renderGuidedFallbackCard(rooms, reservation, draft) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'dp-msg dp-msg--ai';
+
+    if (reservation && reservation.status === 'pending_payment') {
+      wrapper.innerHTML = `
+        <div class="dp-fallback-box">
+          <div class="dp-fallback-title">Guided Booking Recovery (Direct Mode)</div>
+          ${renderReservationCard(reservation, null)}
+        </div>
+      `;
+      $messages.appendChild(wrapper);
+      $messages.scrollTop = $messages.scrollHeight;
+      return;
+    }
+
+    const roomOptions = (rooms || [])
+      .map((r) => {
+        const selected = draft?.preferredCategory === r.slug ? ' selected' : '';
+        return `<option value="${esc(r.slug)}"${selected}>${esc(r.name)} — ${esc(r.formattedEffectiveRate)}/night</option>`;
+      })
+      .join('');
+
+    wrapper.innerHTML = `
+      <div class="dp-fallback-box">
+        <div class="dp-fallback-title">Guided Booking (Direct Mode — No AI Needed)</div>
+        <form class="dp-fallback-form" data-guided-form>
+          <div class="dp-fallback-field">
+            <label>Room Category</label>
+            <select class="dp-fallback-input" name="categorySlug" required>
+              ${roomOptions || '<option value="super-deluxe">Super Deluxe Room</option>'}
+            </select>
+          </div>
+          <div class="dp-fallback-row">
+            <div class="dp-fallback-field">
+              <label>Check-in</label>
+              <input class="dp-fallback-input" type="date" name="checkIn" value="${esc(draft?.checkIn || '')}" required />
+            </div>
+            <div class="dp-fallback-field">
+              <label>Check-out</label>
+              <input class="dp-fallback-input" type="date" name="checkOut" value="${esc(draft?.checkOut || '')}" required />
+            </div>
+          </div>
+          <div class="dp-fallback-row">
+            <div class="dp-fallback-field">
+              <label>Rooms</label>
+              <input class="dp-fallback-input" type="number" name="quantity" min="1" max="10" value="1" required />
+            </div>
+            <div class="dp-fallback-field">
+              <label>Guests</label>
+              <input class="dp-fallback-input" type="number" name="numGuests" min="1" max="20" value="${esc(draft?.numGuests || 1)}" required />
+            </div>
+          </div>
+          <div class="dp-fallback-field">
+            <label>Full Name</label>
+            <input class="dp-fallback-input" type="text" name="guestName" value="${esc(draft?.guestName || '')}" placeholder="Guest full name" required />
+          </div>
+          <div class="dp-fallback-row">
+            <div class="dp-fallback-field">
+              <label>Email</label>
+              <input class="dp-fallback-input" type="email" name="guestEmail" value="${esc(draft?.guestEmail || '')}" placeholder="name@email.com" required />
+            </div>
+            <div class="dp-fallback-field">
+              <label>Phone</label>
+              <input class="dp-fallback-input" type="tel" name="guestPhone" value="${esc(draft?.guestPhone || '')}" placeholder="080..." required />
+            </div>
+          </div>
+          <div class="dp-fallback-msg" data-guided-status hidden></div>
+          <button type="button" class="dp-status-btn" data-guided-check>CHECK AVAILABILITY &amp; QUOTE</button>
+          <button type="submit" class="dp-pay-btn">CREATE RESERVATION &amp; GET PAYMENT LINK →</button>
+        </form>
+      </div>
+    `;
+
+    const form = wrapper.querySelector('[data-guided-form]');
+    const statusEl = wrapper.querySelector('[data-guided-status]');
+    const checkBtn = wrapper.querySelector('[data-guided-check]');
+
+    const showStatus = (msg, isErr = false) => {
+      statusEl.hidden = false;
+      statusEl.textContent = msg;
+      statusEl.className = isErr ? 'dp-fallback-msg dp-fallback-msg--err' : 'dp-fallback-msg';
+    };
+
+    checkBtn.addEventListener('click', async () => {
+      const fd = new FormData(form);
+      const checkIn = fd.get('checkIn');
+      const checkOut = fd.get('checkOut');
+      const categorySlug = fd.get('categorySlug');
+      const qty = Number(fd.get('quantity') || 1);
+      if (!checkIn || !checkOut) {
+        showStatus('Please choose check-in and check-out dates first.', true);
+        return;
+      }
+      showStatus('Checking live availability...');
+      try {
+        const res = await fetch(AVAILABILITY_ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ checkIn, checkOut, categorySlug }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not check availability.');
+        const match = (data.rooms || [])[0];
+        if (!match || match.availableCount < qty) {
+          showStatus(`Only ${match ? match.availableCount : 0} room(s) available for those dates.`, true);
+        } else {
+          showStatus(`${match.availableCount} available · ${data.nights} night(s) × ${qty} = ${formatNaira(match.effectiveRate * data.nights * qty)}`);
+        }
+      } catch (err) {
+        showStatus(err.message, true);
+      }
+    });
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      showStatus('Creating reservation and generating payment link...');
+      try {
+        const res = await fetch(RESERVATIONS_ENDPOINT, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            guestName: fd.get('guestName'),
+            guestEmail: fd.get('guestEmail'),
+            guestPhone: fd.get('guestPhone'),
+            checkIn: fd.get('checkIn'),
+            checkOut: fd.get('checkOut'),
+            numGuests: Number(fd.get('numGuests') || 1),
+            items: [{ categorySlug: fd.get('categorySlug'), quantity: Number(fd.get('quantity') || 1) }],
+            createPaymentLink: true,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to create reservation.');
+        activeReservation = data.reservation;
+        const cardHtml = renderReservationCard(data.reservation, data.paymentLink);
+        appendMessage('assistant', `Reservation ${data.reservation.bookingReference} created. Use the button below to complete payment:`, cardHtml);
+      } catch (err) {
+        showStatus(err.message, true);
+      }
+    });
+
+    $messages.appendChild(wrapper);
+    $messages.scrollTop = $messages.scrollHeight;
+  }
 
   function buildErrorCard(customMsg) {
     return `
@@ -338,7 +539,7 @@
           <span>DIRECT FRONT-DESK ASSISTANCE</span>
         </div>
         <div class="dp-error-body">
-          <p>${esc(customMsg || 'Our automated concierge is momentarily experiencing network latency. Our 24/7 human front-desk team is on standby right now to attend to your reservation:')}</p>
+          <p>${esc(customMsg || 'Our automated concierge is momentarily experiencing network latency. Our front-desk team is available 24/7:')}</p>
           <div class="dp-error-actions">
             <a href="https://wa.me/2349153111592?text=Hello%20De%20Palms%20Hotel%2C%20I%20need%20assistance%20with%20a%20reservation." target="_blank" rel="noopener noreferrer" class="dp-error-btn dp-error-btn--wa">
               ${ICON.whatsapp} CHAT ON WHATSAPP
@@ -356,45 +557,29 @@
 
   function formatAiContent(text) {
     if (!text) return '';
-
-    // Split text into paragraphs
-    const paragraphs = text.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean);
-
-    return paragraphs.map(p => {
-      let html = esc(p);
-
-      // 1. Reference numbers [**DP-494458**] or **DP-494458** or DP-XXXXXX into styled badge
-      html = html.replace(/\*\*(DP-\d+)\*\*/g, '<span class="dp-tag-ref">**$1**</span>');
-      html = html.replace(/\[\*\*(DP-\d+)\*\*\]/g, '<span class="dp-tag-ref">**$1**</span>');
-      html = html.replace(/\b(DP-\d{5,})\b/g, '<span class="dp-tag-ref">$1</span>');
-
-      // 2. Bold text **Name** -> <strong>Name</strong>
-      html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-
-      // 3. Single line breaks inside paragraph
-      html = html.replace(/\n/g, '<br>');
-
-      return `<div class="dp-msg-card">${html}</div>`;
-    }).join('');
+    const paragraphs = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+    return paragraphs
+      .map((p) => {
+        let html = esc(p);
+        html = html.replace(/\[\*\*(DP-\d+)\*\*\]/g, '<span class="dp-tag-ref">$1</span>');
+        html = html.replace(/\*\*(DP-\d+)\*\*/g, '<span class="dp-tag-ref">$1</span>');
+        html = html.replace(/\b(DP-\d{5,})\b/g, '<span class="dp-tag-ref">$1</span>');
+        html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+        html = html.replace(/\n/g, '<br>');
+        return `<div class="dp-msg-card">${html}</div>`;
+      })
+      .join('');
   }
 
   /* ─── Message Rendering ─────────────────────────────────── */
 
-  function appendMessage(role, text, extraHtml, customTime) {
-    const isUser = role === 'user';
+  function appendMessage(role, text, extraHtml = '', customTime = '') {
+    const isUser = role === 'user' || role === 'guest';
     const div = document.createElement('div');
     div.className = `dp-msg dp-msg--${isUser ? 'user' : 'ai'}`;
 
     const displayTime = customTime || timeStr();
-    const ticksHtml = isUser
-      ? `<span class="dp-bubble-ticks" title="Delivered">${ICON.checkDouble}</span>`
-      : '';
-
-    // Check if AI response contains bank details mention
-    let bankCardHtml = '';
-    if (!isUser && text && (text.includes('9379542204') || text.includes('1221641025') || (text.includes('Wema Bank') && text.includes('Zenith Bank')))) {
-      bankCardHtml = formatBankCardHtml();
-    }
+    const ticksHtml = isUser ? `<span class="dp-bubble-ticks" title="Delivered">${ICON.checkDouble}</span>` : '';
 
     if (isUser) {
       div.innerHTML = `
@@ -410,7 +595,6 @@
       const cardsHtml = text ? formatAiContent(text) : '';
       div.innerHTML = `
         ${cardsHtml}
-        ${bankCardHtml}
         ${extraHtml || ''}
         <div class="dp-bubble-meta" style="margin-top: 4px; padding: 0 4px;">
           <span>${displayTime}</span>
@@ -420,6 +604,24 @@
 
     $messages.appendChild(div);
     $messages.scrollTop = $messages.scrollHeight;
+  }
+
+  function renderFullHistory() {
+    $messages.innerHTML = `
+      <div class="dp-date-badge">
+        <span id="dp-session-date">${sessionDateStr()}</span>
+      </div>
+    `;
+
+    if (chatHistory.length === 0) {
+      appendMessage('assistant', WELCOME_TEXT, '', timeStr());
+      return;
+    }
+
+    for (const m of chatHistory) {
+      const extraHtml = m.cards ? renderCardsHtml(m.cards) : (m.extraHtml || '');
+      appendMessage(m.role, m.content, extraHtml, m.time);
+    }
   }
 
   /* ─── Typing Indicator ──────────────────────────────────── */
@@ -445,30 +647,84 @@
     typingEl = null;
   }
 
-  /* ─── Conversation Initialization ───────────────────────── */
+  /* ─── D1 Session Init & Recovery ────────────────────────── */
 
-  function initConversation() {
-    $messages.innerHTML = `
-      <div class="dp-date-badge">
-        <span id="dp-session-date">${sessionDateStr()}</span>
-      </div>
-    `;
+  async function ensureServerSession() {
+    try {
+      const res = await fetch(SESSION_ENDPOINT, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
 
-    const saved = loadSavedSession();
-    if (saved && saved.history && saved.history.length > 0) {
-      chatHistory = saved.history;
-      for (const turn of chatHistory) {
-        appendMessage(turn.role, turn.content, turn.voucherHtml, turn.time);
+      if (res.ok) {
+        const data = await res.json();
+        currentSession = data.session || null;
+        activeReservation = data.reservation || null;
+        return true;
       }
-      return;
-    }
 
-    // Fresh welcome message
-    const welcome = 'Warm welcome to De Palms Hotel Port Harcourt! 🛎️\n\nHow may I assist your stay or reservation today?';
-    const initTime = timeStr();
-    appendMessage('assistant', welcome, '', initTime);
-    chatHistory = [{ role: 'assistant', content: welcome, time: initTime }];
-    saveCurrentSession();
+      if (res.status === 401) {
+        const createRes = await fetch(SESSION_ENDPOINT, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        });
+        if (createRes.ok) {
+          const created = await createRes.json();
+          currentSession = created.session || null;
+          activeReservation = null;
+          return true;
+        }
+      }
+    } catch (err) {
+      console.warn('[Session Sync]', err.message);
+    }
+    return false;
+  }
+
+  async function initConversation() {
+    // 1. Fast render from local cache while D1 syncs
+    const cached = loadRenderCache();
+    if (cached && cached.length > 0) {
+      chatHistory = cached;
+    } else {
+      chatHistory = [];
+    }
+    renderFullHistory();
+
+    // 2. Sync authoritative session & messages from D1
+    const ok = await ensureServerSession();
+    if (!ok) return;
+
+    try {
+      const msgRes = await fetch(MESSAGES_ENDPOINT, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
+      if (msgRes.ok) {
+        const payload = await msgRes.json();
+        const serverMsgs = (payload.messages || []).map((m) => ({
+          role: m.sender === 'guest' ? 'user' : 'assistant',
+          content: m.content,
+          cards: m.metadata?.cards || [],
+          time: timeStr(m.createdAt),
+        }));
+
+        if (serverMsgs.length > 0) {
+          chatHistory = serverMsgs;
+          saveRenderCache();
+          renderFullHistory();
+        } else if (activeReservation) {
+          // Session has a reservation even if messages list was trimmed
+          const cardHtml = renderReservationCard(activeReservation, null);
+          appendMessage('assistant', `Welcome back! Here is your active reservation ${activeReservation.bookingReference}:`, cardHtml);
+        }
+      }
+    } catch (err) {
+      console.warn('[Messages Sync]', err.message);
+    }
   }
 
   /* ─── Send Message ──────────────────────────────────────── */
@@ -485,18 +741,16 @@
     const userTime = timeStr();
     appendMessage('user', text, '', userTime);
     chatHistory.push({ role: 'user', content: text, time: userTime });
-    saveCurrentSession();
+    saveRenderCache();
 
     showTyping();
 
     try {
-      const res = await fetch(API_ENDPOINT, {
+      const res = await fetch(CHAT_ENDPOINT, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: text,
-          history: chatHistory.map(m => ({ role: m.role, content: m.content })).slice(-16),
-        }),
+        body: JSON.stringify({ message: text }),
       });
 
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
@@ -504,53 +758,32 @@
       const data = await res.json();
       hideTyping();
 
-      // Graceful error check from backend response
-      if (data.isError || data.fallback || !data.reply) {
-        const errorCardHtml = buildErrorCard(data.reply);
-        const errTime = timeStr();
-        appendMessage('assistant', '', errorCardHtml, errTime);
-        chatHistory.push({
-          role: 'assistant',
-          content: 'Direct Front-Desk Assistance prompt displayed.',
-          voucherHtml: errorCardHtml,
-          time: errTime,
-        });
-        saveCurrentSession();
-        return;
-      }
+      if (data.session) currentSession = data.session;
+      if (data.reservation) activeReservation = data.reservation;
 
-      let voucherHtml = '';
-      if (data.bookingSaved && data.bookingDetails) {
-        voucherHtml = buildVoucher(data.bookingDetails);
-      }
-
+      const cardsHtml = renderCardsHtml(data.cards);
       const reply = data.reply || 'Thank you. Our front desk remains at your complete disposal.';
       const aiTime = timeStr();
-      appendMessage('assistant', reply, voucherHtml, aiTime);
 
+      appendMessage('assistant', reply, cardsHtml, aiTime);
       chatHistory.push({
         role: 'assistant',
         content: reply,
-        voucherHtml,
+        cards: data.cards || [],
         time: aiTime,
       });
+      saveRenderCache();
 
-      saveCurrentSession();
+      if (data.aiUnavailable) {
+        const rooms = Array.isArray(data.rooms) && data.rooms.length ? data.rooms : await ensureRoomsLoaded();
+        renderGuidedFallbackCard(rooms, activeReservation, currentSession?.draft);
+      }
     } catch (err) {
       hideTyping();
-      console.error('[De Palms Chat Connection Error]', err);
-      const errTime = timeStr();
-      const errorCardHtml = buildErrorCard(
-        'We are currently experiencing a network latency delay connecting with our reservations system. Please connect with our 24/7 reception team below:'
-      );
-      appendMessage('assistant', '', errorCardHtml, errTime);
-      chatHistory.push({
-        role: 'assistant',
-        content: 'Direct Front-Desk Assistance prompt displayed.',
-        voucherHtml: errorCardHtml,
-        time: errTime,
-      });
-      saveCurrentSession();
+      console.error('[De Palms Chat Error]', err);
+      const rooms = await ensureRoomsLoaded();
+      appendMessage('assistant', '', buildErrorCard());
+      renderGuidedFallbackCard(rooms, activeReservation, currentSession?.draft);
     } finally {
       isWaiting = false;
       $chatInput.disabled = false;
@@ -559,25 +792,47 @@
     }
   }
 
-  /* ─── Greeting Popout Notification ────────────────────────── */
+  /* ─── Status Refresh Handler inside Chat Cards ──────────── */
+
+  async function refreshReservationStatus(bookingRef, btnEl) {
+    if (!bookingRef) return;
+    const orig = btnEl.textContent;
+    btnEl.disabled = true;
+    btnEl.textContent = 'CHECKING...';
+    try {
+      const res = await fetch(`${RESERVATIONS_ENDPOINT}/${encodeURIComponent(bookingRef)}`, {
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not retrieve status.');
+      activeReservation = data.reservation;
+      const cardEl = btnEl.closest('[data-res-card]');
+      if (cardEl) {
+        cardEl.outerHTML = renderReservationCard(data.reservation, null);
+      }
+    } catch (err) {
+      btnEl.textContent = orig;
+      btnEl.disabled = false;
+      appendMessage('assistant', `Status check note: ${err.message}`);
+    }
+  }
+
+  /* ─── Greeting Popout ───────────────────────────────────── */
 
   function triggerGreetingNotification() {
     greetPopTimer = setTimeout(() => {
-      if (!isOpen && $greetPop) {
-        $greetPop.classList.remove('is-hidden');
-      }
+      if (!isOpen && $greetPop) $greetPop.classList.remove('is-hidden');
     }, 2500);
   }
 
   /* ─── Event Wiring ──────────────────────────────────────── */
 
   function wireEvents() {
-    // Launcher toggle
     $launcher.addEventListener('click', () => toggleWidget());
     if ($minimize) $minimize.addEventListener('click', () => toggleWidget(false));
     if ($closeBtn) $closeBtn.addEventListener('click', () => toggleWidget(false));
 
-    // Greeting popout click: open chat
     if ($greetPop) {
       $greetPop.addEventListener('click', (e) => {
         if (e.target && e.target.id === 'dp-greet-close') return;
@@ -592,24 +847,37 @@
       });
     }
 
-    // Restart conversation
-    $restart.addEventListener('click', () => {
-      if (confirm('Start a fresh conversation with De Palms front desk?')) {
-        try {
-          localStorage.removeItem(STORAGE_KEY);
-        } catch (_) {}
-        chatHistory = [];
-        initConversation();
-      }
+    $restart.addEventListener('click', async () => {
+      if (!confirm('Start a fresh conversation with De Palms front desk?')) return;
+      try {
+        localStorage.removeItem(CACHE_KEY);
+        const res = await fetch(SESSION_ENDPOINT, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          currentSession = data.session || null;
+          activeReservation = null;
+        }
+      } catch { /* ignore */ }
+      chatHistory = [];
+      renderFullHistory();
     });
 
-    // Chat form submit
     $chatForm.addEventListener('submit', (e) => {
       e.preventDefault();
       sendMessage();
     });
 
-    // Quick Action Suggestion Chips
+    $messages.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-refresh-status]');
+      if (btn) {
+        refreshReservationStatus(btn.getAttribute('data-refresh-status'), btn);
+      }
+    });
+
     document.querySelectorAll('.dp-chip-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const text = btn.getAttribute('data-text');
@@ -620,21 +888,15 @@
       });
     });
 
-    // Click outside to close (desktop only)
     document.addEventListener('click', (e) => {
       if (!isOpen) return;
-      if ($root && !$root.contains(e.target)) {
-        toggleWidget(false);
-      }
+      if ($root && !$root.contains(e.target)) toggleWidget(false);
     });
 
-    // Escape key
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && isOpen) toggleWidget(false);
     });
   }
-
-  /* ─── Global openLiveChat trigger ───────────────────────── */
 
   window.openLiveChat = function (event) {
     if (event && event.preventDefault) event.preventDefault();
@@ -647,22 +909,14 @@
     });
   }
 
-  /* ─── Mobile Menu Sync ──────────────────────────────────── */
-
   function syncMobileMenu() {
     const mobileMenu = document.querySelector('[data-mobile-menu]');
     if (!mobileMenu) return;
-
     const observer = new MutationObserver(() => {
-      if ($root) {
-        $root.style.display = mobileMenu.classList.contains('is-open') ? 'none' : '';
-      }
+      if ($root) $root.style.display = mobileMenu.classList.contains('is-open') ? 'none' : '';
     });
-
     observer.observe(mobileMenu, { attributes: true, attributeFilter: ['class'] });
   }
-
-  /* ─── Initialize ────────────────────────────────────────── */
 
   function init() {
     injectWidget();
