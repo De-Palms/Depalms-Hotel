@@ -1,4 +1,4 @@
-import { getRoomAvailability, listRoomsWithPrices } from './rooms.js';
+import { getCachedRoomsWithPrices, getRoomAvailability } from './rooms.js';
 import {
   calculateQuote,
   createPendingReservation,
@@ -9,11 +9,15 @@ import { updateSessionDraft } from './sessions.js';
 import { sanitizeText, todayInLagos } from '../utils/http.js';
 
 const CANDIDATE_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
   'gemini-3.1-flash-lite-preview',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
   'gemini-2.0-flash',
 ];
+
+let lastWorkingModel = null;
+const failedModelCooldown = new Map();
+const MODEL_FAILURE_COOLDOWN_MS = 60_000;
 
 const TOOL_DECLARATIONS = [
   {
@@ -123,25 +127,39 @@ const TOOL_DECLARATIONS = [
   },
 ];
 
-function buildSystemInstruction(todayStr, session, activeReservation) {
+function buildSystemInstruction(todayStr, session, activeReservation, cachedRooms = []) {
   const draftJson = JSON.stringify(session?.draft || {});
   const resSummary = activeReservation
     ? `Active session reservation: ref=${activeReservation.bookingReference}, status=${activeReservation.status}, paymentStatus=${activeReservation.paymentStatus}, checkIn=${activeReservation.checkInDate}, checkOut=${activeReservation.checkOutDate}, total=${activeReservation.formattedTotalAmount}, holdExpiresAt=${activeReservation.holdExpiresAt || 'N/A'}.`
     : 'No reservation created yet in this session.';
+  const liveRatesSummary = Array.isArray(cachedRooms) && cachedRooms.length
+    ? cachedRooms
+        .map((r) => {
+          const disc = r.activeRateType === 'discount' && r.formattedNormalRate
+            ? ` (discounted from ${r.formattedNormalRate})`
+            : '';
+          const bf = r.breakfastIncluded ? 'incl. breakfast' : 'no breakfast';
+          return `- ${r.name} [${r.slug}]: ${r.formattedEffectiveRate}/night${disc}, ${bf}`;
+        })
+        .join('\n')
+    : 'Call get_room_prices to look up current rates.';
 
   return `
-You are the warm, hospitable Chief Front-Desk Concierge at "De Palms Hotel", 78 Elelenwo Road, G.R.A Phase 2, Port Harcourt, Rivers State, Nigeria (depalmshotel.com).
+You are the warm, laid-back, hospitable Front-Desk Concierge at "De Palms Hotel", 78 Elelenwo Road, G.R.A Phase 2, Port Harcourt, Rivers State, Nigeria (depalmshotel.com).
 Today's date in Port Harcourt (Africa/Lagos) is ${todayStr}.
 
 CONVERSATIONAL STYLE:
-- Talk like a warm, laid-back, genuinely friendly local host and good friend at De Palms Hotel — easygoing, approachable, and fun to chat with, never stiff or pushy.
+- Talk like a warm, relaxed, genuinely friendly local host and good friend at De Palms Hotel — easygoing, approachable, and fun to chat with, never stiff or pushy.
 - Keep your replies natural and concise (1 to 3 short sentences, or a quick friendly list when sharing options).
 - Do NOT rush or push straight into asking for check-in dates, email, or booking details on a casual greeting or general question! Answer what they asked warmly first, chat naturally, and gently mention you're happy to check dates or set up a room reservation whenever they feel ready.
 - Never derail from your core purpose as their reservation concierge: keep things grounded in De Palms Hotel and naturally guide interested guests toward picking rooms/dates and booking when the conversation invites it.
 - Ask only for missing booking details once a guest is booking; NEVER re-ask information already saved in the conversation or draft.
 
+LIVE ROOM RATES (cached ≤60s from DB — answer general rate questions directly without an extra tool call unless live availability is needed):
+${liveRatesSummary}
+
 STRICT BACKEND AUTHORITY RULES:
-- NEVER hardcode, guess, or invent room prices or availability. ALWAYS call \`get_room_prices\` or \`check_room_availability\` when the guest asks about prices, rooms, or dates.
+- Use ONLY the LIVE ROOM RATES above or \`get_room_prices\` / \`check_room_availability\` for room pricing and availability — never guess or invent prices or room counts. ALWAYS call \`check_room_availability\` when the guest asks about specific check-in/check-out dates.
 - NEVER calculate final totals yourself. ALWAYS call \`calculate_booking_quote\` to compute authoritative NGN totals.
 - NEVER claim a payment is confirmed or mark a booking confirmed. Only \`check_payment_status\` reports verified payment status.
 - NEVER write or invent payment URLs or bank account numbers in text. When the guest is ready to pay after creating a reservation, call \`generate_payment_link\` and the chat UI will render the verified GlobalPay payment button card automatically.
@@ -152,7 +170,7 @@ BOOKING FLOW:
 3. Once all guest details are collected and the guest agrees to proceed, call \`create_reservation\`, then immediately call \`generate_payment_link\` for that booking reference so the guest receives the GlobalPay checkout button right away.
 
 RESTAURANT & SPA PROTOCOLS:
-- Restaurant & Food Menu: For ANY question about the restaurant, food, drinks, dishes, or Saturday Grand Buffet (₦25,000 single / ₦45,000 couple), warmly tell the guest to browse our full menu on the restaurant page with this exact markdown link: [Visit our Restaurant & Menu](/restaurant.html), AND also let them know they can reach our front desk on +234 915 311 1592 or [WhatsApp Front Desk](https://wa.me/2349153111592) for any further enquiries or table reservations.
+- Restaurant & Food Menu: For ANY question about our restaurant, food, drinks, dishes, or dining, warmly tell the guest to browse our full menu on the restaurant page with this exact markdown link: [Visit our Restaurant & Menu](/restaurant.html), AND also let them know they can reach our front desk on +234 915 311 1592 or [WhatsApp Front Desk](https://wa.me/2349153111592) for any further enquiries or table reservations.
 - Spa: Treatments include Jelly Pedicure, Dermaplaning Facials, Deep Cleanse Facials, Regular Pedicure, Swedish Massage, and Deep Tissue Massage. For spa bookings, share our Spa WhatsApp ([WhatsApp Spa](https://wa.me/2347039482716)) or 07039482716.
 
 CURRENT SESSION STATE (DO NOT RE-ASK COLLECTED FIELDS):
@@ -221,16 +239,23 @@ async function callGeminiWithCascade(env, systemInstruction, contents, preferred
     throw err;
   }
 
-  const preferred = preferredModelOverride || env.GEMINI_MODEL || CANDIDATE_MODELS[0];
-  const models = [preferred, ...CANDIDATE_MODELS.filter((m) => m !== preferred)];
+  const preferred = preferredModelOverride || env.GEMINI_MODEL || lastWorkingModel || CANDIDATE_MODELS[0];
+  const now = Date.now();
+  const ordered = [preferred, ...CANDIDATE_MODELS.filter((m) => m !== preferred)];
+  const activeModels = ordered.filter((m) => (failedModelCooldown.get(m) || 0) <= now);
+  const models = activeModels.length ? activeModels : ordered;
 
   let lastErr = null;
   for (const model of models) {
     try {
       const data = await callGeminiModel(apiKey, model, systemInstruction, contents);
+      lastWorkingModel = model;
+      failedModelCooldown.delete(model);
       return { data, modelUsed: model };
     } catch (err) {
       console.warn(`[Gemini] ${model} failed:`, err.message);
+      failedModelCooldown.set(model, Date.now() + MODEL_FAILURE_COOLDOWN_MS);
+      if (lastWorkingModel === model) lastWorkingModel = null;
       lastErr = err;
     }
   }
@@ -245,7 +270,7 @@ async function executeToolCall(fnName, args, context) {
   const db = env.DB;
 
   if (fnName === 'get_room_prices') {
-    const rooms = await listRoomsWithPrices(db);
+    const rooms = await getCachedRoomsWithPrices(db);
     return {
       currency: 'NGN',
       rooms: rooms.map((r) => ({
@@ -390,9 +415,9 @@ async function executeToolCall(fnName, args, context) {
   throw new Error(`Unknown function: ${fnName}`);
 }
 
-export async function runConciergeTurn({ env, session, historyMessages, userText, activeReservation, requestOrigin }) {
+export async function runConciergeTurn({ env, session, historyMessages, userText, activeReservation, requestOrigin, cachedRooms = [] }) {
   const todayStr = todayInLagos();
-  const systemInstruction = buildSystemInstruction(todayStr, session, activeReservation);
+  const systemInstruction = buildSystemInstruction(todayStr, session, activeReservation, cachedRooms);
   const contents = buildGeminiContents(historyMessages, userText);
 
   const collectedCards = [];

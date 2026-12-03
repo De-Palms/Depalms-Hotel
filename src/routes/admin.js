@@ -16,7 +16,7 @@ import {
   sanitizeText,
   todayInLagos,
 } from '../utils/http.js';
-import { listRoomsWithPrices } from '../services/rooms.js';
+import { invalidateRoomsCache, listRoomsWithPrices } from '../services/rooms.js';
 import {
   cancelReservation,
   createPendingReservation,
@@ -700,6 +700,7 @@ export async function handleAdminRoute(request, env, pathname) {
     if (staff.role !== 'admin') {
       return errorJson('Admin role required.', 403, 'FORBIDDEN');
     }
+    invalidateRoomsCache();
     const rooms = await listRoomsWithPrices(db, { includeInactive: true });
     return json({ rooms });
   }
@@ -811,6 +812,7 @@ export async function handleAdminRoute(request, env, pathname) {
         ),
     ]);
 
+    invalidateRoomsCache();
     const rooms = await listRoomsWithPrices(db, { includeInactive: true });
     return json({ room: rooms.find((r) => r.id === existing.id), rooms });
   }

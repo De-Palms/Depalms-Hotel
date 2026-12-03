@@ -69,6 +69,22 @@ export async function listRoomsWithPrices(db, { includeInactive = false } = {}) 
   return (result.results || []).map(mapRoomRow);
 }
 
+let activeRoomsCache = { data: null, expiresAt: 0 };
+
+export function invalidateRoomsCache() {
+  activeRoomsCache = { data: null, expiresAt: 0 };
+}
+
+export async function getCachedRoomsWithPrices(db, ttlMs = 60000) {
+  const now = Date.now();
+  if (activeRoomsCache.data && now < activeRoomsCache.expiresAt) {
+    return activeRoomsCache.data;
+  }
+  const rooms = await listRoomsWithPrices(db);
+  activeRoomsCache = { data: rooms, expiresAt: now + ttlMs };
+  return rooms;
+}
+
 export async function getRoomAvailability(db, checkIn, checkOut, categorySlug = null) {
   const nights = calculateNights(checkIn, checkOut);
   if (!nights) {

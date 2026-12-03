@@ -1,5 +1,5 @@
 import { runConciergeTurn } from '../services/gemini.js';
-import { listRoomsWithPrices } from '../services/rooms.js';
+import { getCachedRoomsWithPrices } from '../services/rooms.js';
 import { getReservationByReference } from '../services/reservations.js';
 import {
   appendChatMessage,
@@ -46,39 +46,43 @@ export async function handleChatRoute(request, env, pathname) {
     extraHeaders['Set-Cookie'] = buildCookie(SESSION_COOKIE_NAME, newSessionToken, request.url, { maxAge });
   }
 
-  // Load history BEFORE appending current user message so buildGeminiContents stays clean
-  const priorMessages = await getSessionMessages(env.DB, session.id);
-  await appendChatMessage(env.DB, session.id, 'guest', userText);
-
-  let activeReservation = null;
-  if (session.reservationId) {
-    const resRow = await env.DB
-      .prepare('SELECT booking_reference FROM dpb_reservations WHERE id = ?')
-      .bind(session.reservationId)
-      .first();
-    if (resRow?.booking_reference) {
-      activeReservation = await getReservationByReference(env.DB, resRow.booking_reference);
-    }
-  }
+  // Parallelize session history, cached room rates, and active reservation lookup
+  const [priorMessages, cachedRooms, activeReservation] = await Promise.all([
+    getSessionMessages(env.DB, session.id),
+    getCachedRoomsWithPrices(env.DB).catch(() => []),
+    session.reservationId
+      ? env.DB
+          .prepare('SELECT booking_reference FROM dpb_reservations WHERE id = ?')
+          .bind(session.reservationId)
+          .first()
+          .then((row) => (row?.booking_reference ? getReservationByReference(env.DB, row.booking_reference) : null))
+      : Promise.resolve(null),
+  ]);
 
   const requestOrigin = new URL(request.url).origin;
 
   try {
-    const result = await runConciergeTurn({
-      env,
-      session,
-      historyMessages: priorMessages.slice(-20),
-      userText,
-      activeReservation,
-      requestOrigin,
-    });
+    const [result] = await Promise.all([
+      runConciergeTurn({
+        env,
+        session,
+        historyMessages: priorMessages.slice(-12),
+        userText,
+        activeReservation,
+        requestOrigin,
+        cachedRooms,
+      }),
+      appendChatMessage(env.DB, session.id, 'guest', userText),
+    ]);
 
-    await appendChatMessage(env.DB, session.id, 'assistant', result.reply, {
-      cards: result.cards,
-      modelUsed: result.modelUsed,
-    });
-
-    const refreshedSession = await getSessionByToken(env.DB, token, env);
+    const needsSessionRefresh = result.cards.length > 0 || result.reservation !== activeReservation;
+    const [, refreshedSession] = await Promise.all([
+      appendChatMessage(env.DB, session.id, 'assistant', result.reply, {
+        cards: result.cards,
+        modelUsed: result.modelUsed,
+      }),
+      needsSessionRefresh ? getSessionByToken(env.DB, token, env) : Promise.resolve(session),
+    ]);
 
     return json(
       {
@@ -96,7 +100,7 @@ export async function handleChatRoute(request, env, pathname) {
     console.warn('[Chat AI Fallback Activated]', err.code || err.message);
 
     // Gemini quota exhausted or unavailable — keep D1 session & pending reservation intact, activate guided fallback
-    const rooms = await listRoomsWithPrices(env.DB).catch(() => []);
+    const rooms = cachedRooms.length ? cachedRooms : await getCachedRoomsWithPrices(env.DB).catch(() => []);
     const fallbackReply = activeReservation
       ? `Our AI concierge is temporarily unavailable, but your reservation (${activeReservation.bookingReference}) is safely saved. Use the guided controls below to review your booking, pay, or check status.`
       : 'Our AI concierge is temporarily unavailable due to high demand. Your conversation is saved — use the guided booking controls below to check live availability and complete your reservation directly.';
