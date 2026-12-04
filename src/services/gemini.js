@@ -3,6 +3,8 @@ import {
   calculateQuote,
   createPendingReservation,
   getReservationByReference,
+  modifyReservation,
+  verifyGuestAccess,
 } from './reservations.js';
 import { createOrReusePaymentLink, getPaymentStatusForReservation } from './payments.js';
 import { updateSessionDraft } from './sessions.js';
@@ -125,6 +127,48 @@ const TOOL_DECLARATIONS = [
       required: ['bookingReference'],
     },
   },
+  {
+    name: 'lookup_reservation_for_update',
+    description:
+      'Look up and verify an existing reservation using booking reference and guest surname or email before answering about or modifying it.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        bookingReference: { type: 'STRING', description: 'Booking reference (e.g. DP-494458).' },
+        verification: { type: 'STRING', description: 'Guest surname (last name) or email address on file.' },
+      },
+      required: ['bookingReference', 'verification'],
+    },
+  },
+  {
+    name: 'modify_reservation',
+    description:
+      'Update an already verified existing reservation (dates, room categories/quantities, guest count, or special requests), recalculate authoritative pricing, and return any remaining balance due.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        bookingReference: { type: 'STRING', description: 'Booking reference (e.g. DP-494458).' },
+        verification: { type: 'STRING', description: 'Guest surname (last name) or email address on file.' },
+        checkIn: { type: 'STRING', description: 'Optional updated check-in date (YYYY-MM-DD).' },
+        checkOut: { type: 'STRING', description: 'Optional updated check-out date (YYYY-MM-DD).' },
+        numGuests: { type: 'INTEGER', description: 'Optional updated total number of guests.' },
+        specialRequests: { type: 'STRING', description: 'Optional updated special requests.' },
+        items: {
+          type: 'ARRAY',
+          description: 'Optional complete replacement list of room categories and quantities for the stay (include both existing rooms they keep and any added rooms).',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              categorySlug: { type: 'STRING', description: 'Room slug or name.' },
+              quantity: { type: 'INTEGER', description: 'Number of rooms.' },
+            },
+            required: ['categorySlug', 'quantity'],
+          },
+        },
+      },
+      required: ['bookingReference', 'verification'],
+    },
+  },
 ];
 
 function buildSystemInstruction(todayStr, session, activeReservation, cachedRooms = []) {
@@ -168,6 +212,12 @@ BOOKING FLOW:
 1. Collect missing details naturally: check-in date, check-out date, room category & quantity, number of guests, full name, email address, and phone number.
 2. Call \`check_room_availability\` and \`calculate_booking_quote\` once dates & rooms are known, and share the clear summary.
 3. Once all guest details are collected and the guest agrees to proceed, call \`create_reservation\`, then immediately call \`generate_payment_link\` for that booking reference so the guest receives the GlobalPay checkout button right away.
+
+RESERVATION UPDATE FLOW:
+1. When a guest asks to update, extend, add rooms to, or change an existing booking, first ask for their **reservation reference** (e.g. DP-XXXXXX) AND their **surname or email address** to verify it belongs to them.
+2. Call \`lookup_reservation_for_update\` once both are given, then ask what specific changes they want (new dates, adding/changing rooms, guest count, or special requests).
+3. When they specify updates, call \`modify_reservation\` (pass the full updated room list in \`items\` if room selection changed — including existing rooms they are keeping plus new ones).
+4. Always tell the guest the updated total, amount already paid, and any remaining balance due to confirm the updated booking. Whenever \`balanceRemaining > 0\`, immediately call \`generate_payment_link\` for that booking reference so the guest sees the GlobalPay balance-payment button right away.
 
 RESTAURANT & SPA PROTOCOLS:
 - Restaurant & Food Menu: For ANY question about our restaurant, food, drinks, dishes, or dining, warmly tell the guest to browse our full menu on the restaurant page with this exact markdown link: [Visit our Restaurant & Menu](/restaurant.html), AND also let them know they can reach our front desk on +234 915 311 1592 or [WhatsApp Front Desk](https://wa.me/2349153111592) for any further enquiries or table reservations.
@@ -231,7 +281,87 @@ async function callGeminiModel(apiKey, model, systemInstruction, contents) {
   return res.json();
 }
 
-async function callGeminiWithCascade(env, systemInstruction, contents, preferredModelOverride = null) {
+async function callGeminiModelStream(apiKey, model, systemInstruction, contents, onTextDelta) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${apiKey}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      system_instruction: { parts: [{ text: systemInstruction }] },
+      contents,
+      tools: [{ function_declarations: TOOL_DECLARATIONS }],
+      generation_config: { temperature: 0.55, max_output_tokens: 500 },
+    }),
+  });
+
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => '');
+    const err = new Error(`Gemini ${model} failed (${res.status}): ${bodyText.slice(0, 300)}`);
+    err.httpStatus = res.status;
+    throw err;
+  }
+
+  if (!res.body) {
+    return callGeminiModel(apiKey, model, systemInstruction, contents);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let textAccum = '';
+  const extraParts = [];
+
+  const handleSsePayload = async (jsonStr) => {
+    if (!jsonStr || jsonStr === '[DONE]') return;
+    let parsed;
+    try {
+      parsed = JSON.parse(jsonStr);
+    } catch {
+      return;
+    }
+    const parts = parsed?.candidates?.[0]?.content?.parts || [];
+    for (const p of parts) {
+      if (typeof p.text === 'string' && p.text.length > 0) {
+        textAccum += p.text;
+        if (onTextDelta) await onTextDelta(p.text);
+      } else if (p.functionCall) {
+        extraParts.push(p);
+      }
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nlIdx;
+    while ((nlIdx = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, nlIdx).trim();
+      buffer = buffer.slice(nlIdx + 1);
+      if (line.startsWith('data:')) {
+        await handleSsePayload(line.slice(5).trim());
+      }
+    }
+  }
+  const trailing = buffer.trim();
+  if (trailing.startsWith('data:')) {
+    await handleSsePayload(trailing.slice(5).trim());
+  }
+
+  const finalParts = [];
+  if (textAccum) finalParts.push({ text: textAccum });
+  for (const ep of extraParts) finalParts.push(ep);
+
+  return { candidates: [{ content: { parts: finalParts } }] };
+}
+
+async function callGeminiWithCascade(
+  env,
+  systemInstruction,
+  contents,
+  preferredModelOverride = null,
+  onTextDelta = null
+) {
   const apiKey = env.GEMINI_API_KEY;
   if (!apiKey) {
     const err = new Error('GEMINI_API_KEY is not configured.');
@@ -248,7 +378,9 @@ async function callGeminiWithCascade(env, systemInstruction, contents, preferred
   let lastErr = null;
   for (const model of models) {
     try {
-      const data = await callGeminiModel(apiKey, model, systemInstruction, contents);
+      const data = onTextDelta
+        ? await callGeminiModelStream(apiKey, model, systemInstruction, contents, onTextDelta)
+        : await callGeminiModel(apiKey, model, systemInstruction, contents);
       lastWorkingModel = model;
       failedModelCooldown.delete(model);
       return { data, modelUsed: model };
@@ -375,12 +507,21 @@ async function executeToolCall(fnName, args, context) {
     };
   }
 
+  const isReservationAuthorized = (reservation) => {
+    if (!reservation) return false;
+    if (!reservation.sessionId) return true;
+    if (reservation.sessionId === session.id) return true;
+    if (context.verifiedRefs?.has(reservation.bookingReference)) return true;
+    if (session?.draft?.verifiedBookingRef === reservation.bookingReference) return true;
+    return false;
+  };
+
   if (fnName === 'generate_payment_link') {
     const ref = sanitizeText(args.bookingReference || context.latestReservation?.bookingReference || '', 32);
     const reservation = await getReservationByReference(db, ref);
     if (!reservation) throw new Error(`Reservation ${ref} not found.`);
-    if (reservation.sessionId && reservation.sessionId !== session.id) {
-      throw new Error('This reservation belongs to a different session.');
+    if (!isReservationAuthorized(reservation)) {
+      throw new Error('This reservation belongs to a different session. Please verify with your booking reference and surname or email first.');
     }
 
     const paymentLink = await createOrReusePaymentLink(db, env, reservation, requestOrigin);
@@ -402,20 +543,138 @@ async function executeToolCall(fnName, args, context) {
     const ref = sanitizeText(args.bookingReference || context.latestReservation?.bookingReference || '', 32);
     const reservation = await getReservationByReference(db, ref);
     if (!reservation) throw new Error(`Reservation ${ref} not found.`);
-    if (reservation.sessionId && reservation.sessionId !== session.id) {
-      throw new Error('This reservation belongs to a different session.');
+    if (!isReservationAuthorized(reservation)) {
+      throw new Error('This reservation belongs to a different session. Please verify with your booking reference and surname or email first.');
     }
 
-    const status = await getPaymentStatusForReservation(db, ref);
+    const status = await getPaymentStatusForReservation(db, env, ref);
     context.latestReservation = reservation;
     collectedCards.push({ type: 'payment_status', status, reservation });
     return status;
   }
 
+  if (fnName === 'lookup_reservation_for_update') {
+    const ref = sanitizeText(args.bookingReference || '', 32).toUpperCase();
+    const reservation = await getReservationByReference(db, ref);
+    if (!reservation) throw new Error(`Reservation ${ref} not found.`);
+    if (!verifyGuestAccess(reservation, args.verification)) {
+      throw new Error('Verification failed: surname or email does not match our booking records.');
+    }
+
+    context.verifiedRefs.add(reservation.bookingReference);
+    await updateSessionDraft(
+      db,
+      session.id,
+      {
+        verifiedBookingRef: reservation.bookingReference,
+        checkIn: reservation.checkInDate,
+        checkOut: reservation.checkOutDate,
+      },
+      'modifying',
+      reservation.id
+    );
+    context.latestReservation = reservation;
+    collectedCards.push({ type: 'reservation', reservation });
+    return {
+      bookingReference: reservation.bookingReference,
+      status: reservation.status,
+      paymentStatus: reservation.paymentStatus,
+      guestName: reservation.guestName,
+      guestEmail: reservation.guestEmail,
+      checkIn: reservation.checkInDate,
+      checkOut: reservation.checkOutDate,
+      nights: reservation.nights,
+      numGuests: reservation.numGuests,
+      specialRequests: reservation.specialRequests || '',
+      rooms: reservation.rooms.map((r) => ({
+        categorySlug: r.categorySlug,
+        name: r.name,
+        quantity: r.quantity,
+        nightlyRate: r.nightlyRate,
+        formattedNightlyRate: r.formattedNightlyRate,
+        subtotal: r.subtotal,
+        formattedSubtotal: r.formattedSubtotal,
+      })),
+      totalAmount: reservation.totalAmount,
+      formattedTotalAmount: reservation.formattedTotalAmount,
+      amountPaid: reservation.amountPaid,
+      formattedAmountPaid: reservation.formattedAmountPaid,
+      balanceRemaining: reservation.balanceRemaining,
+      formattedBalanceRemaining: reservation.formattedBalanceRemaining,
+    };
+  }
+
+  if (fnName === 'modify_reservation') {
+    const ref = sanitizeText(args.bookingReference || context.latestReservation?.bookingReference || '', 32).toUpperCase();
+    const existing = await getReservationByReference(db, ref);
+    if (!existing) throw new Error(`Reservation ${ref} not found.`);
+    if (!verifyGuestAccess(existing, args.verification)) {
+      throw new Error('Verification failed: surname or email does not match our booking records.');
+    }
+
+    context.verifiedRefs.add(existing.bookingReference);
+    const updatedInfo = await modifyReservation(
+      db,
+      env,
+      existing.bookingReference,
+      {
+        checkIn: args.checkIn,
+        checkOut: args.checkOut,
+        numGuests: args.numGuests,
+        specialRequests: args.specialRequests,
+        items: args.items,
+      },
+      { type: 'system', id: session.id, reason: 'Guest requested update via AI concierge' }
+    );
+
+    const res = updatedInfo.reservation;
+    await updateSessionDraft(
+      db,
+      session.id,
+      {
+        verifiedBookingRef: res.bookingReference,
+        checkIn: res.checkInDate,
+        checkOut: res.checkOutDate,
+        numGuests: res.numGuests,
+        specialRequests: res.specialRequests,
+      },
+      res.balanceRemaining > 0 ? 'awaiting_payment' : 'confirmed',
+      res.id
+    );
+
+    context.latestReservation = res;
+    collectedCards.push({ type: 'reservation', reservation: res });
+    return {
+      bookingReference: res.bookingReference,
+      status: res.status,
+      paymentStatus: res.paymentStatus,
+      previousTotal: updatedInfo.previousTotal,
+      newTotal: updatedInfo.newTotal,
+      formattedNewTotal: res.formattedTotalAmount,
+      amountPaid: updatedInfo.amountPaid,
+      formattedAmountPaid: res.formattedAmountPaid,
+      balanceRemaining: updatedInfo.balanceRemaining,
+      formattedBalanceRemaining: res.formattedBalanceRemaining,
+      checkIn: res.checkInDate,
+      checkOut: res.checkOutDate,
+      nights: res.nights,
+      rooms: res.rooms,
+    };
+  }
+
   throw new Error(`Unknown function: ${fnName}`);
 }
 
-export async function runConciergeTurn({ env, session, historyMessages, userText, activeReservation, requestOrigin, cachedRooms = [] }) {
+export async function runConciergeTurn({
+  env,
+  session,
+  historyMessages,
+  userText,
+  activeReservation,
+  requestOrigin,
+  cachedRooms = [],
+  onTextDelta = null,
+}) {
   const todayStr = todayInLagos();
   const systemInstruction = buildSystemInstruction(todayStr, session, activeReservation, cachedRooms);
   const contents = buildGeminiContents(historyMessages, userText);
@@ -427,18 +686,20 @@ export async function runConciergeTurn({ env, session, historyMessages, userText
     requestOrigin,
     collectedCards,
     latestReservation: activeReservation || null,
+    verifiedRefs: new Set(),
   };
 
   let modelUsed = null;
   let finalReply = '';
-  const maxHops = 4;
+  const maxHops = 5;
 
   for (let hop = 0; hop < maxHops; hop++) {
     const { data, modelUsed: used } = await callGeminiWithCascade(
       env,
       systemInstruction,
       contents,
-      modelUsed
+      modelUsed,
+      onTextDelta
     );
     modelUsed = used;
 
@@ -448,8 +709,13 @@ export async function runConciergeTurn({ env, session, historyMessages, userText
     const textParts = parts.filter((p) => p.text).map((p) => p.text.trim()).filter(Boolean);
 
     if (fnCalls.length === 0) {
-      finalReply = textParts.join('\n\n');
+      const hopText = textParts.join('\n\n');
+      finalReply = finalReply ? `${finalReply}\n\n${hopText}` : hopText;
       break;
+    }
+
+    if (textParts.length > 0 && onTextDelta) {
+      finalReply = finalReply ? `${finalReply}\n\n${textParts.join('\n\n')}` : textParts.join('\n\n');
     }
 
     // Append the model's function-call turn

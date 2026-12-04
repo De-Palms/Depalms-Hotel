@@ -302,10 +302,27 @@
       .join('');
 
     const checkoutUrl = paymentLink?.checkoutUrl || res.latestPayment?.checkoutUrl || '';
-    const canPay = res.status === 'pending_payment' && Boolean(checkoutUrl);
+    const hasPartialPaid = Number(res.amountPaid || 0) > 0 && Number(res.balanceRemaining || 0) > 0;
+    const canPay = Boolean(checkoutUrl) && (res.status === 'pending_payment' || Number(res.balanceRemaining || 0) > 0);
+
+    const payLabel = hasPartialPaid
+      ? `PAY REMAINING BALANCE (${esc(res.formattedBalanceRemaining)}) →`
+      : 'PROCEED TO GLOBALPAY PAYMENT →';
 
     const payAction = canPay
-      ? `<a class="dp-pay-btn" href="${esc(checkoutUrl)}" target="_blank" rel="noopener noreferrer">PROCEED TO GLOBALPAY PAYMENT →</a>`
+      ? `<a class="dp-pay-btn" href="${esc(checkoutUrl)}" target="_blank" rel="noopener noreferrer">${payLabel}</a>`
+      : '';
+
+    const balanceRows = hasPartialPaid
+      ? `
+          <div>
+            <span class="dp-struct-field-label">AMOUNT PAID</span>
+            <span class="dp-struct-field-val">${esc(res.formattedAmountPaid)}</span>
+          </div>
+          <div>
+            <span class="dp-struct-field-label">BALANCE DUE</span>
+            <span class="dp-struct-field-val" style="color:#92400e;">${esc(res.formattedBalanceRemaining)}</span>
+          </div>`
       : '';
 
     return `
@@ -331,6 +348,7 @@
             <span class="dp-struct-field-label">CHECK-OUT</span>
             <span class="dp-struct-field-val">${esc(res.checkOutDate)}</span>
           </div>
+          ${balanceRows}
         </div>
         ${roomLines ? `<div class="dp-struct-lines">${roomLines}</div>` : ''}
         <div class="dp-struct-total">
@@ -785,23 +803,102 @@
       const res = await fetch(CHAT_ENDPOINT, {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text }),
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream, application/json',
+        },
+        body: JSON.stringify({ message: text, stream: true }),
       });
 
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
 
-      const data = await res.json();
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      let data = null;
+      let streamedEl = null;
+      let streamedBodyEl = null;
+      let streamedText = '';
+
+      if (contentType.includes('text/event-stream') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let sseBuf = '';
+        let curEvent = 'message';
+
+        const ensureStreamBubble = () => {
+          if (streamedEl) return;
+          hideTyping();
+          streamedEl = document.createElement('div');
+          streamedEl.className = 'dp-msg dp-msg--ai';
+          streamedBodyEl = document.createElement('div');
+          streamedEl.appendChild(streamedBodyEl);
+          $messages.appendChild(streamedEl);
+        };
+
+        const dispatchSseBlock = (block) => {
+          if (!block.trim()) return;
+          let eventName = 'message';
+          const dataLines = [];
+          for (const line of block.split(/\r?\n/)) {
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+          }
+          if (!dataLines.length) return;
+          let payload;
+          try {
+            payload = JSON.parse(dataLines.join('\n'));
+          } catch {
+            return;
+          }
+          if (eventName === 'delta' && typeof payload.text === 'string') {
+            ensureStreamBubble();
+            streamedText += payload.text;
+            streamedBodyEl.innerHTML = formatAiContent(streamedText);
+            $messages.scrollTop = $messages.scrollHeight;
+          } else if (eventName === 'done') {
+            data = payload;
+          }
+          curEvent = eventName;
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          sseBuf += decoder.decode(value, { stream: true });
+          const parts = sseBuf.split(/\r?\n\r?\n/);
+          sseBuf = parts.pop() || '';
+          for (const part of parts) dispatchSseBlock(part);
+        }
+        if (sseBuf.trim()) dispatchSseBlock(sseBuf);
+        void curEvent;
+      } else {
+        data = await res.json();
+      }
+
       hideTyping();
+      if (!data) {
+        data = { reply: streamedText || 'Thank you. Our front desk remains at your complete disposal.', cards: [] };
+      }
 
       if (data.session) currentSession = data.session;
       if (data.reservation) activeReservation = data.reservation;
 
       const cardsHtml = renderCardsHtml(data.cards);
-      const reply = data.reply || 'Thank you. Our front desk remains at your complete disposal.';
+      const reply = data.reply || streamedText || 'Thank you. Our front desk remains at your complete disposal.';
       const aiTime = timeStr();
 
-      appendMessage('assistant', reply, cardsHtml, aiTime);
+      if (streamedEl) {
+        streamedEl.innerHTML = `
+          ${reply ? formatAiContent(reply) : ''}
+          ${cardsHtml || ''}
+          <div class="dp-bubble-meta" style="margin-top: 4px; padding: 0 4px;">
+            <span>${aiTime}</span>
+          </div>
+        `;
+        $messages.scrollTop = $messages.scrollHeight;
+      } else {
+        appendMessage('assistant', reply, cardsHtml, aiTime);
+      }
+
       chatHistory.push({
         role: 'assistant',
         content: reply,

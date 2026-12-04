@@ -44,13 +44,18 @@ export async function createOrReusePaymentLink(db, env, reservation, requestOrig
   if (!reservation) {
     throw new Error('Reservation not found.');
   }
-  if (reservation.status === 'confirmed' || reservation.paymentStatus === 'successful') {
-    throw new Error(`Reservation ${reservation.bookingReference} is already confirmed and paid.`);
+  const amountToCharge =
+    reservation.balanceRemaining != null
+      ? Number(reservation.balanceRemaining)
+      : Math.max(0, Number(reservation.totalAmount || 0) - Number(reservation.amountPaid || 0));
+
+  if (amountToCharge <= 0) {
+    throw new Error(`Reservation ${reservation.bookingReference} is already paid in full.`);
   }
-  if (reservation.status !== 'pending_payment') {
+  if (!['pending_payment', 'modified', 'confirmed'].includes(reservation.status)) {
     throw new Error(`Reservation ${reservation.bookingReference} is ${reservation.status} and cannot accept payment.`);
   }
-  if (reservation.holdExpiresAt) {
+  if (reservation.status === 'pending_payment' && reservation.holdExpiresAt) {
     const expRow = await db
       .prepare(`SELECT datetime(?) <= datetime('now') AS is_expired`)
       .bind(reservation.holdExpiresAt)
@@ -71,7 +76,7 @@ export async function createOrReusePaymentLink(db, env, reservation, requestOrig
     .bind(reservation.id)
     .first();
 
-  if (existing && Number(existing.expected_amount) === Number(reservation.totalAmount)) {
+  if (existing && Number(existing.expected_amount) === amountToCharge) {
     return {
       paymentId: existing.id,
       bookingReference: reservation.bookingReference,
@@ -99,7 +104,7 @@ export async function createOrReusePaymentLink(db, env, reservation, requestOrig
   if (mode === 'live') {
     const { firstName, lastName } = splitGuestName(reservation.guestName);
     const data = await generateGlobalPayLink(env, {
-      amount: reservation.totalAmount,
+      amount: amountToCharge,
       merchantTransactionReference: merchantTxnRef,
       redirectUrl,
       firstName,
@@ -131,14 +136,15 @@ export async function createOrReusePaymentLink(db, env, reservation, requestOrig
         merchantTxnRef,
         globalpayTxnRef,
         checkoutUrl,
-        reservation.totalAmount,
+        amountToCharge,
         reservation.currency || 'NGN'
       ),
     db
       .prepare(
         `UPDATE dpb_reservations
-         SET payment_status = 'pending', updated_at = datetime('now')
-         WHERE id = ? AND payment_status IN ('not_started', 'failed')`
+         SET payment_status = CASE WHEN payment_status IN ('not_started', 'failed') THEN 'pending' ELSE payment_status END,
+             updated_at = datetime('now')
+         WHERE id = ?`
       )
       .bind(reservation.id),
   ]);
@@ -149,8 +155,8 @@ export async function createOrReusePaymentLink(db, env, reservation, requestOrig
     merchantTxnRef,
     globalpayTxnRef,
     checkoutUrl,
-    amount: reservation.totalAmount,
-    formattedAmount: formatNaira(reservation.totalAmount),
+    amount: amountToCharge,
+    formattedAmount: formatNaira(amountToCharge),
     currency: reservation.currency || 'NGN',
     holdExpiresAt: reservation.holdExpiresAt,
     isMock: mode !== 'live',
@@ -328,7 +334,7 @@ export async function verifyAndFinalizePayment(db, env, {
   const amountMatches = Math.abs(verifiedData.amountFromMerchant - Number(paymentRow.expected_amount)) < 0.01;
   const currencyMatches = verifiedData.currency === String(reservation.currency || 'NGN').toUpperCase();
   const refMatches = verifiedData.merchantTxnRef === paymentRow.merchant_txn_ref;
-  const reservationAcceptsConfirmation = reservation.status === 'pending_payment';
+  const reservationAcceptsConfirmation = ['pending_payment', 'modified', 'confirmed'].includes(reservation.status);
 
   if (!amountMatches || !currencyMatches || !refMatches || !reservationAcceptsConfirmation) {
     const mismatchReason = !amountMatches
@@ -428,17 +434,39 @@ export async function verifyAndFinalizePayment(db, env, {
     };
   }
 
+  const paidSumRow = await db
+    .prepare(
+      `SELECT COALESCE(SUM(
+         CASE
+           WHEN merchant_txn_ref LIKE 'MANUAL-%' THEN COALESCE(amount_paid, expected_amount)
+           ELSE COALESCE(expected_amount, amount_paid)
+         END
+       ), 0) AS total_paid
+       FROM dpb_payments
+       WHERE reservation_id = ? AND status = 'successful'`
+    )
+    .bind(reservation.id)
+    .first();
+
+  const totalPaidNow = Number(paidSumRow?.total_paid || 0);
+  const fullyPaid = totalPaidNow >= Number(reservation.total_amount || 0);
+
   await db.batch([
     db
       .prepare(
         `UPDATE dpb_reservations
-         SET status = 'confirmed',
-             payment_status = 'successful',
-             hold_expires_at = NULL,
+         SET status = ?,
+             payment_status = ?,
+             hold_expires_at = CASE WHEN ? THEN NULL ELSE hold_expires_at END,
              updated_at = datetime('now')
-         WHERE id = ? AND status != 'confirmed'`
+         WHERE id = ?`
       )
-      .bind(reservation.id),
+      .bind(
+        fullyPaid ? 'confirmed' : reservation.status,
+        fullyPaid ? 'successful' : 'processing',
+        fullyPaid ? 1 : 0,
+        reservation.id
+      ),
     db
       .prepare(
         `INSERT INTO dpb_notification_logs (id, type, reservation_id, title, message)
@@ -447,8 +475,8 @@ export async function verifyAndFinalizePayment(db, env, {
       .bind(
         generateId('ntf'),
         reservation.id,
-        `Booking Confirmed — ${reservation.booking_reference}`,
-        `${reservation.guest_name} paid ${formatNaira(reservation.total_amount)} (${reservation.check_in_date} → ${reservation.check_out_date}).`
+        `${fullyPaid ? 'Booking Confirmed' : 'Payment Received'} — ${reservation.booking_reference}`,
+        `${reservation.guest_name} paid ${formatNaira(verifiedData.amountPaid)} (${reservation.check_in_date} → ${reservation.check_out_date}).`
       ),
     db
       .prepare(

@@ -156,7 +156,7 @@
               <label for="s-email">Staff Email *</label>
               <input class="input" id="s-email" type="email" required placeholder="staff@depalmshotel.com">
             </div>
-            <div class="grid-2">
+            <div class="grid-2" id="manual-paid-wrap">
               <div class="field">
                 <label for="s-role">Role *</label>
                 <select class="select" id="s-role" required>
@@ -217,7 +217,7 @@
   <div class="drawer-backdrop" id="manual-backdrop" hidden>
     <aside class="drawer" role="dialog" aria-modal="true" aria-label="New manual reservation">
       <div class="drawer-head">
-        <h2>New Manual Reservation</h2>
+        <h2 id="manual-drawer-title">New Manual Reservation</h2>
         <button type="button" class="btn btn--top" id="manual-close">Close ×</button>
       </div>
       <div class="drawer-body">
@@ -232,7 +232,7 @@
             <label for="m-room-num">Assigned Room Number(s) (Optional)</label>
             <input class="input" id="m-room-num" type="text" placeholder="e.g. 204, 205">
           </div>
-          <div class="grid-2">
+          <div class="grid-2" id="manual-paid-wrap">
             <div class="field">
               <label for="m-checkin">Check-in Date *</label>
               <input class="input" id="m-checkin" type="date" required>
@@ -242,7 +242,7 @@
               <input class="input" id="m-checkout" type="date" required>
             </div>
           </div>
-          <div class="grid-2">
+          <div class="grid-2" id="manual-paid-wrap">
             <div class="field">
               <label for="m-name">Guest Full Name *</label>
               <input class="input" id="m-name" type="text" required placeholder="Full Name">
@@ -252,7 +252,7 @@
               <input class="input" id="m-guests" type="number" min="1" max="20" value="1">
             </div>
           </div>
-          <div class="grid-2">
+          <div class="grid-2" id="manual-paid-wrap">
             <div class="field">
               <label for="m-phone">Phone Number *</label>
               <input class="input" id="m-phone" type="tel" required placeholder="080...">
@@ -267,7 +267,7 @@
             <textarea class="textarea" id="m-special" placeholder="Airport pickup, late check-in, etc."></textarea>
           </div>
           <div class="msg-banner" id="manual-quote-box">Select room category and dates to see total.</div>
-          <div class="grid-2">
+          <div class="grid-2" id="manual-paid-wrap">
             <div class="field">
               <label for="m-paid">Amount Paid Now (₦)</label>
               <input class="input" id="m-paid" type="number" min="0" step="100" value="0">
@@ -292,7 +292,7 @@
     </aside>
   </div>
 
-  <script src="/admin/app.js?v=2"></script>
+  <script src="/admin/app.js?v=3"></script>
 </body>
 
 </html>

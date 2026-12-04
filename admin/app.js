@@ -8,6 +8,7 @@
   let bookableRoomsList = [];
   let roomPricesList = [];
   let staffList = [];
+  let editingReservation = null;
   let notificationsList = [];
   let lastSeenNotifId = null;
   let soundEnabled = localStorage.getItem('dp_admin_sound') === '1';
@@ -438,6 +439,7 @@
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button type="submit" class="btn btn--sm">Save Room / Notes</button>
+              ${r.status !== 'cancelled' && r.status !== 'expired' ? `<button type="button" class="btn btn--outline btn--sm" id="d-edit-res-btn">Edit Reservation</button>` : ''}
               ${canEmail ? `<button type="button" class="btn btn--outline btn--sm" id="d-resend-email">Send / Resend Email</button>` : ''}
               ${r.status !== 'cancelled' && r.status !== 'expired' ? `<button type="button" class="btn btn--danger btn--sm" id="d-cancel-btn">Cancel Booking</button>` : ''}
             </div>
@@ -504,6 +506,14 @@
         }
       });
 
+      const editResBtn = document.getElementById('d-edit-res-btn');
+      if (editResBtn) {
+        editResBtn.addEventListener('click', () => {
+          document.getElementById('detail-backdrop').hidden = true;
+          openEditReservationDrawer(r);
+        });
+      }
+
       const resendBtn = document.getElementById('d-resend-email');
       if (resendBtn) {
         resendBtn.addEventListener('click', async () => {
@@ -563,15 +573,15 @@
   }
 
   /* ─── Manual Reservation Drawer ─────────────────────────── */
-  function createManualRoomRowElement(removable = false) {
+  function createManualRoomRowElement(removable = false, initialSlug = null, initialQty = 1) {
     const row = document.createElement('div');
     row.className = 'manual-room-row';
     const options = bookableRoomsList
-      .map((r) => `<option value="${esc(r.slug)}" data-rate="${r.effectiveRate}">${esc(r.name)} (${esc(r.formattedEffectiveRate)}/night)</option>`)
+      .map((r) => `<option value="${esc(r.slug)}" data-rate="${r.effectiveRate}"${initialSlug && r.slug === initialSlug ? ' selected' : ''}>${esc(r.name)} (${esc(r.formattedEffectiveRate)}/night)</option>`)
       .join('');
     row.innerHTML = `
       <select class="select" name="categorySlug" required>${options}</select>
-      <input class="input" name="quantity" type="number" min="1" max="16" value="1" required aria-label="Number of rooms">
+      <input class="input" name="quantity" type="number" min="1" max="16" value="${Math.max(1, Number(initialQty || 1))}" required aria-label="Number of rooms">
       ${removable ? '<button type="button" class="btn btn--outline btn--sm" data-remove-room-row aria-label="Remove room row">×</button>' : '<span></span>'}
     `;
     return row;
@@ -584,11 +594,45 @@
   }
 
   function openManualDrawer() {
-    const backdrop = document.getElementById('manual-backdrop');
+    editingReservation = null;
+    const form = document.getElementById('manual-form');
+    form.reset();
+    document.getElementById('manual-drawer-title').textContent = 'New Manual Reservation';
+    document.getElementById('manual-submit').textContent = 'Save Reservation';
+    document.getElementById('manual-paid-wrap').hidden = false;
+    document.getElementById('m-send-email').checked = true;
     resetManualRoomRows();
     document.getElementById('manual-error').hidden = true;
     updateManualQuotePreview();
-    backdrop.hidden = false;
+    document.getElementById('manual-backdrop').hidden = false;
+  }
+
+  function openEditReservationDrawer(r) {
+    editingReservation = r;
+    document.getElementById('manual-drawer-title').textContent = `Edit Reservation — ${r.bookingReference}`;
+    document.getElementById('manual-submit').textContent = 'Save Reservation Changes';
+    document.getElementById('manual-paid-wrap').hidden = true;
+    document.getElementById('manual-error').hidden = true;
+
+    const container = document.getElementById('manual-room-rows');
+    container.innerHTML = '';
+    const existingRooms = Array.isArray(r.rooms) && r.rooms.length ? r.rooms : [{ categorySlug: 'super-deluxe', quantity: 1 }];
+    existingRooms.forEach((rm, idx) => {
+      container.appendChild(createManualRoomRowElement(idx > 0, rm.categorySlug, rm.quantity));
+    });
+
+    document.getElementById('m-room-num').value = r.assignedRoomNumber || '';
+    document.getElementById('m-checkin').value = r.checkInDate || '';
+    document.getElementById('m-checkout').value = r.checkOutDate || '';
+    document.getElementById('m-name').value = r.guestName || '';
+    document.getElementById('m-guests').value = String(r.numGuests || 1);
+    document.getElementById('m-phone').value = r.guestPhone || '';
+    document.getElementById('m-email').value = r.guestEmail === 'walkin@depalmshotel.com' ? '' : (r.guestEmail || '');
+    document.getElementById('m-special').value = r.specialRequests || '';
+    document.getElementById('m-send-email').checked = false;
+
+    updateManualQuotePreview();
+    document.getElementById('manual-backdrop').hidden = false;
   }
 
   function updateManualQuotePreview() {
@@ -626,9 +670,13 @@
     }
 
     const total = nightlySum * nights;
-    const paid = Math.max(0, Number(document.getElementById('m-paid').value || 0));
+    const paid = editingReservation
+      ? Number(editingReservation.amountPaid || 0)
+      : Math.max(0, Number(document.getElementById('m-paid').value || 0));
     const bal = Math.max(0, total - paid);
-    box.textContent = `${nights} night(s) · ${totalRooms} room(s) = Total ${formatNaira(total)} · Remaining Balance: ${formatNaira(bal)}`;
+    box.textContent = editingReservation
+      ? `${nights} night(s) · ${totalRooms} room(s) = New Total ${formatNaira(total)} · Already Paid: ${formatNaira(paid)} · Balance Due: ${formatNaira(bal)}`
+      : `${nights} night(s) · ${totalRooms} room(s) = Total ${formatNaira(total)} · Remaining Balance: ${formatNaira(bal)}`;
   }
 
   /* ─── Staff Management (Admin Only) ─────────────────────── */
@@ -892,10 +940,14 @@
     // Manual reservation drawer
     document.getElementById('btn-new-manual').addEventListener('click', openManualDrawer);
     document.getElementById('manual-close').addEventListener('click', () => {
+      editingReservation = null;
       document.getElementById('manual-backdrop').hidden = true;
     });
     document.getElementById('manual-backdrop').addEventListener('click', (e) => {
-      if (e.target.id === 'manual-backdrop') e.target.hidden = true;
+      if (e.target.id === 'manual-backdrop') {
+        editingReservation = null;
+        e.target.hidden = true;
+      }
     });
     document.getElementById('btn-add-manual-room').addEventListener('click', () => {
       document.getElementById('manual-room-rows').appendChild(createManualRoomRowElement(true));
@@ -928,33 +980,58 @@
       }));
 
       try {
-        await api('/api/admin/reservations', {
-          method: 'POST',
-          body: JSON.stringify({
-            items,
-            assignedRoomNumber: document.getElementById('m-room-num').value || null,
-            checkIn: document.getElementById('m-checkin').value,
-            checkOut: document.getElementById('m-checkout').value,
-            guestName: document.getElementById('m-name').value,
-            numGuests: Number(document.getElementById('m-guests').value || 1),
-            guestPhone: document.getElementById('m-phone').value,
-            guestEmail: document.getElementById('m-email').value,
-            specialRequests: document.getElementById('m-special').value,
-            amountPaid: Number(document.getElementById('m-paid').value || 0),
-            paymentChannel: document.getElementById('m-channel').value,
-            sendEmail: document.getElementById('m-send-email').checked,
-          }),
-        });
-        document.getElementById('manual-form').reset();
-        resetManualRoomRows();
-        document.getElementById('manual-backdrop').hidden = true;
-        await loadAllData();
+        if (editingReservation) {
+          const editTargetId = editingReservation.id;
+          await api(`/api/admin/reservations/${encodeURIComponent(editTargetId)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              items,
+              assignedRoomNumber: document.getElementById('m-room-num').value || null,
+              checkIn: document.getElementById('m-checkin').value,
+              checkOut: document.getElementById('m-checkout').value,
+              guestName: document.getElementById('m-name').value,
+              numGuests: Number(document.getElementById('m-guests').value || 1),
+              guestPhone: document.getElementById('m-phone').value,
+              guestEmail: document.getElementById('m-email').value,
+              specialRequests: document.getElementById('m-special').value,
+              sendEmail: document.getElementById('m-send-email').checked,
+            }),
+          });
+          editingReservation = null;
+          document.getElementById('manual-form').reset();
+          resetManualRoomRows();
+          document.getElementById('manual-backdrop').hidden = true;
+          await loadAllData();
+          await openReservationDetail(editTargetId);
+        } else {
+          await api('/api/admin/reservations', {
+            method: 'POST',
+            body: JSON.stringify({
+              items,
+              assignedRoomNumber: document.getElementById('m-room-num').value || null,
+              checkIn: document.getElementById('m-checkin').value,
+              checkOut: document.getElementById('m-checkout').value,
+              guestName: document.getElementById('m-name').value,
+              numGuests: Number(document.getElementById('m-guests').value || 1),
+              guestPhone: document.getElementById('m-phone').value,
+              guestEmail: document.getElementById('m-email').value,
+              specialRequests: document.getElementById('m-special').value,
+              amountPaid: Number(document.getElementById('m-paid').value || 0),
+              paymentChannel: document.getElementById('m-channel').value,
+              sendEmail: document.getElementById('m-send-email').checked,
+            }),
+          });
+          document.getElementById('manual-form').reset();
+          resetManualRoomRows();
+          document.getElementById('manual-backdrop').hidden = true;
+          await loadAllData();
+        }
       } catch (err) {
         errEl.hidden = false;
         errEl.textContent = err.message;
       } finally {
         submitBtn.disabled = false;
-        submitBtn.textContent = 'Save Reservation';
+        submitBtn.textContent = editingReservation ? 'Save Reservation Changes' : 'Save Reservation';
       }
     });
 

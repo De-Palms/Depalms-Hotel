@@ -85,18 +85,21 @@ export async function getCachedRoomsWithPrices(db, ttlMs = 60000) {
   return rooms;
 }
 
-export async function getRoomAvailability(db, checkIn, checkOut, categorySlug = null) {
+export async function getRoomAvailability(db, checkIn, checkOut, categorySlug = null, excludeReservationId = null, allowPastCheckIn = false) {
   const nights = calculateNights(checkIn, checkOut);
   if (!nights) {
     throw new Error('Invalid check-in or check-out date range.');
   }
 
   const today = todayInLagos();
-  if (checkIn < today) {
+  if (!allowPastCheckIn && checkIn < today) {
     throw new Error('Check-in date cannot be in the past.');
   }
 
-  const params = [checkOut, checkIn, checkOut, checkIn];
+  const excludeClause = excludeReservationId ? 'AND r.id != ?' : '';
+  const params = excludeReservationId
+    ? [checkOut, checkIn, excludeReservationId, checkOut, checkIn, excludeReservationId]
+    : [checkOut, checkIn, checkOut, checkIn];
   let slugFilter = '';
   if (categorySlug) {
     slugFilter = 'AND (rc.slug = ? OR LOWER(rc.name) = LOWER(?))';
@@ -122,6 +125,7 @@ export async function getRoomAvailability(db, checkIn, checkOut, categorySlug = 
              )
              AND r.check_in_date < ?
              AND r.check_out_date > ?
+             ${excludeClause}
          ), 0) AS own_reserved_count,
          COALESCE((
            SELECT SUM(rr.quantity)
@@ -138,6 +142,7 @@ export async function getRoomAvailability(db, checkIn, checkOut, categorySlug = 
              )
              AND r.check_in_date < ?
              AND r.check_out_date > ?
+             ${excludeClause}
          ), 0) AS pool_reserved_count
        FROM dpb_room_categories rc
        LEFT JOIN dpb_room_categories parent ON parent.id = rc.parent_category_id

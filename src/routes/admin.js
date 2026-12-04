@@ -21,6 +21,7 @@ import {
   cancelReservation,
   createPendingReservation,
   getReservationByReference,
+  modifyReservation,
 } from '../services/reservations.js';
 import { sendReservationEmail } from '../services/email.js';
 
@@ -563,6 +564,69 @@ export async function handleAdminRoute(request, env, pathname) {
       return json({ reservation: updated });
     }
 
+    // Handle full reservation edit (dates, rooms, guest details) from Front Desk PWA
+    if (
+      body.checkIn ||
+      body.checkOut ||
+      Array.isArray(body.items) ||
+      body.guestName ||
+      body.guestEmail ||
+      body.guestPhone ||
+      body.numGuests != null
+    ) {
+      try {
+        const rawEmail = body.guestEmail !== undefined ? sanitizeText(body.guestEmail || '', 160).toLowerCase() : undefined;
+        const sendEmail = body.sendEmail === true;
+        const effectiveEmail = rawEmail === '' ? (row.guest_email || 'walkin@depalmshotel.com') : rawEmail;
+
+        const mod = await modifyReservation(
+          db,
+          env,
+          row.booking_reference,
+          {
+            guestName: body.guestName,
+            guestEmail: effectiveEmail,
+            guestPhone: body.guestPhone,
+            checkIn: body.checkIn,
+            checkOut: body.checkOut,
+            numGuests: body.numGuests,
+            specialRequests: body.specialRequests,
+            assignedRoomNumber: body.assignedRoomNumber,
+            items: Array.isArray(body.items) && body.items.length ? body.items : undefined,
+          },
+          {
+            type: 'staff',
+            id: staff.id,
+            reason: sanitizeText(body.reason || `${staff.name} edited reservation details`, 250),
+          }
+        );
+
+        let emailResult = null;
+        if (sendEmail && isValidEmail(mod.reservation.guestEmail) && mod.reservation.guestEmail !== 'walkin@depalmshotel.com') {
+          try {
+            emailResult = await sendReservationEmail(db, env, {
+              reservationId: mod.reservation.id,
+              bookingReference: mod.reservation.bookingReference,
+              templateKey: 'reservation_confirmed',
+              eventVersion: `staff_mod_${Date.now()}`,
+            });
+          } catch (emailErr) {
+            emailResult = { sent: false, error: emailErr.message };
+          }
+        }
+
+        return json({
+          reservation: mod.reservation,
+          previousTotal: mod.previousTotal,
+          newTotal: mod.newTotal,
+          balanceRemaining: mod.balanceRemaining,
+          emailResult,
+        });
+      } catch (err) {
+        return errorJson(err.message, err.statusCode || 400, 'RESERVATION_EDIT_ERROR');
+      }
+    }
+
     // Handle authorized manual payment recording (admin only per SRS §9.3)
     if (body.manualPaymentAmount != null) {
       if (staff.role !== 'admin') {
@@ -604,13 +668,13 @@ export async function handleAdminRoute(request, env, pathname) {
         db
           .prepare(
             `UPDATE dpb_reservations
-             SET status = CASE WHEN status IN ('pending_payment', 'manual_review') THEN 'confirmed' ELSE status END,
+             SET status = CASE WHEN ? = 'successful' AND status IN ('pending_payment', 'manual_review', 'modified') THEN 'confirmed' ELSE status END,
                  payment_status = ?,
                  hold_expires_at = NULL,
                  updated_at = datetime('now')
              WHERE id = ?`
           )
-          .bind(newPayStatus, row.id),
+          .bind(newPayStatus, newPayStatus, row.id),
         db
           .prepare(
             `INSERT INTO dpb_audit_logs (id, actor_type, actor_id, action, entity_type, entity_id, reason, before_json, after_json)
