@@ -895,6 +895,54 @@
     }
   }
 
+  function csvCell(value, { forceText = false } = {}) {
+    const raw = value == null ? '' : String(value);
+    const trimmedStart = raw.replace(/^\s+/, '');
+    const needsPrefix = forceText || /^[=+\-@\t\r]/.test(trimmedStart);
+    const safe = needsPrefix && raw ? ` ${raw}` : raw;
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+
+  function exportReservationsToExcel() {
+    if (!Array.isArray(reservationsList) || reservationsList.length === 0) {
+      alert('No reservations to export.');
+      return;
+    }
+
+    const headers = ['Res Ref', 'Name', 'Room Booked', 'Dates', 'Paid', 'Balance', 'Phone', 'Email'];
+    const lines = [headers.map((h) => csvCell(h)).join(',')];
+
+    for (const r of reservationsList) {
+      const roomBooked = r.assignedRoomNumber
+        ? `${r.roomSummary} (Rm ${r.assignedRoomNumber})`
+        : (r.roomSummary || '');
+      const datesCombined = `${r.checkInDate || ''} to ${r.checkOutDate || ''}`;
+      const email = r.guestEmail === 'walkin@depalmshotel.com' ? '' : (r.guestEmail || '');
+
+      lines.push([
+        csvCell(r.bookingReference),
+        csvCell(r.guestName),
+        csvCell(roomBooked),
+        csvCell(datesCombined),
+        csvCell(Number(r.amountPaid || 0)),
+        csvCell(Number(r.balanceRemaining || 0)),
+        csvCell(r.guestPhone || '', { forceText: true }),
+        csvCell(email),
+      ].join(','));
+    }
+
+    const csv = '\uFEFF' + lines.join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `depalms-reservations-${todayLagosIso()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
   /* ─── Event Wiring ──────────────────────────────────────── */
   function wireEvents() {
     // Auth submit
@@ -955,6 +1003,7 @@
     document.getElementById('filter-status').addEventListener('change', loadReservations);
     document.getElementById('filter-source').addEventListener('change', loadReservations);
     document.getElementById('btn-refresh-res').addEventListener('click', loadAllData);
+    document.getElementById('btn-export-excel').addEventListener('click', exportReservationsToExcel);
 
     // Table row click -> Guest & Reservation Detail Drawer
     document.getElementById('reservations-tbody').addEventListener('click', (e) => {
