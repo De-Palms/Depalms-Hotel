@@ -165,10 +165,10 @@
       return;
     }
 
-    // 3. Payment Failed (Hold still valid -> allow retry)
-    if (payStatus === 'failed' && resStatus === 'pending_payment') {
+    // 3. Payment Failed (Hold or modified stay still valid -> mint brand-new merchantTxnRef on retry)
+    if (payStatus === 'failed' && (resStatus === 'pending_payment' || resStatus === 'modified')) {
       stopPolling();
-      const retryUrl = data.latestPayment?.checkoutUrl || '';
+      const prevTxnRef = data.latestPayment?.merchantTxnRef || '';
       root.innerHTML = `
         <div class="pay-return-head pay-return-head--failed">
           <div class="pay-return-status-row">
@@ -178,19 +178,19 @@
           <h1 class="display pay-return-title">Payment could not be completed.</h1>
         </div>
         <div class="pay-return-body">
-          <div class="pay-notice pay-notice--danger">
-            Your transaction was not successful. Your reservation hold is still active—you may retry payment below.
+          <div class="pay-notice pay-notice--danger" id="pay-retry-notice">
+            Your transaction was not successful. Your reservation hold is still active—click retry below to generate a fresh payment link.
           </div>
           ${buildSummaryHtml(data)}
           ${mockHtml}
           <div class="pay-actions">
-            ${retryUrl ? `<a class="button" href="${esc(retryUrl)}">Retry GlobalPay Payment <span>→</span></a>` : ''}
+            ${prevTxnRef ? '<button type="button" class="button" id="pay-retry-btn">Retry GlobalPay Payment <span>→</span></button>' : ''}
             <button type="button" class="pay-btn-secondary" id="pay-manual-refresh">Check Status ↻</button>
             <a class="pay-btn-secondary" href="/">Back to Hotel</a>
           </div>
         </div>
       `;
-      wireDynamicHandlers();
+      wireDynamicHandlers(prevTxnRef);
       return;
     }
 
@@ -226,10 +226,35 @@
     }
   }
 
-  function wireDynamicHandlers() {
+  function wireDynamicHandlers(prevTxnRef = '') {
     const refreshBtn = document.getElementById('pay-manual-refresh');
     if (refreshBtn) {
       refreshBtn.addEventListener('click', () => loadStatus(true));
+    }
+
+    const retryBtn = document.getElementById('pay-retry-btn');
+    if (retryBtn && prevTxnRef) {
+      retryBtn.addEventListener('click', async () => {
+        retryBtn.disabled = true;
+        retryBtn.textContent = 'Generating fresh payment link…';
+        try {
+          const res = await fetch(`/api/payments/${encodeURIComponent(bookingRef)}/retry`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ previousMerchantTxnRef: prevTxnRef }),
+          });
+          const payload = await res.json();
+          if (!res.ok || !payload?.paymentLink?.checkoutUrl) {
+            throw new Error(payload.error || 'Could not generate a new payment link.');
+          }
+          window.location.href = payload.paymentLink.checkoutUrl;
+        } catch (err) {
+          retryBtn.disabled = false;
+          retryBtn.innerHTML = 'Retry GlobalPay Payment <span>→</span>';
+          const notice = document.getElementById('pay-retry-notice');
+          if (notice) notice.textContent = err.message;
+        }
+      });
     }
 
     document.querySelectorAll('[data-mock-outcome]').forEach((btn) => {

@@ -4,7 +4,7 @@ import { handleReservationsRoute } from './routes/reservations.js';
 import { handleChatRoute } from './routes/chat.js';
 import { handlePaymentsRoute } from './routes/payments.js';
 import { handleAdminRoute } from './routes/admin.js';
-import { checkRateLimit, withSecurityHeaders } from './middleware/security.js';
+import { checkAdminOrigin, checkRateLimit, withSecurityHeaders } from './middleware/security.js';
 import { handleQueueBatch } from './queue/consumer.js';
 import { reconcilePendingPayments } from './services/payments.js';
 import { expirePendingReservations } from './services/reservations.js';
@@ -32,6 +32,9 @@ export default {
     }
 
     if (pathname.startsWith('/api/')) {
+      const originRejected = checkAdminOrigin(request, pathname);
+      if (originRejected) return withSecurityHeaders(originRejected, pathname);
+
       const rateLimited = checkRateLimit(request, pathname);
       if (rateLimited) return withSecurityHeaders(rateLimited, pathname);
 

@@ -28,6 +28,24 @@
     return `₦${Math.round(n).toLocaleString('en-NG')}`;
   }
 
+  function todayLagosIso() {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Lagos',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    return `${map.year}-${map.month}-${map.day}`;
+  }
+
+  function addDaysIso(isoDate, days) {
+    if (!isoDate) return '';
+    const ms = Date.parse(`${isoDate}T00:00:00Z`);
+    if (!Number.isFinite(ms)) return '';
+    return new Date(ms + days * 86400000).toISOString().slice(0, 10);
+  }
+
   async function api(path, options = {}) {
     const res = await fetch(path, {
       credentials: 'same-origin',
@@ -601,6 +619,16 @@
     document.getElementById('manual-submit').textContent = 'Save Reservation';
     document.getElementById('manual-paid-wrap').hidden = false;
     document.getElementById('m-send-email').checked = true;
+
+    const today = todayLagosIso();
+    const tomorrow = addDaysIso(today, 1);
+    const inEl = document.getElementById('m-checkin');
+    const outEl = document.getElementById('m-checkout');
+    inEl.min = today;
+    inEl.value = today;
+    outEl.min = tomorrow;
+    outEl.value = tomorrow;
+
     resetManualRoomRows();
     document.getElementById('manual-error').hidden = true;
     updateManualQuotePreview();
@@ -621,9 +649,14 @@
       container.appendChild(createManualRoomRowElement(idx > 0, rm.categorySlug, rm.quantity));
     });
 
+    const inEl = document.getElementById('m-checkin');
+    const outEl = document.getElementById('m-checkout');
+    inEl.removeAttribute('min');
+    inEl.value = r.checkInDate || '';
+    outEl.min = addDaysIso(inEl.value, 1);
+    outEl.value = r.checkOutDate || '';
+
     document.getElementById('m-room-num').value = r.assignedRoomNumber || '';
-    document.getElementById('m-checkin').value = r.checkInDate || '';
-    document.getElementById('m-checkout').value = r.checkOutDate || '';
     document.getElementById('m-name').value = r.guestName || '';
     document.getElementById('m-guests').value = String(r.numGuests || 1);
     document.getElementById('m-phone').value = r.guestPhone || '';
@@ -961,6 +994,18 @@
     });
     document.getElementById('manual-room-rows').addEventListener('change', updateManualQuotePreview);
     document.getElementById('manual-room-rows').addEventListener('input', updateManualQuotePreview);
+    document.getElementById('m-checkin').addEventListener('change', () => {
+      const checkIn = document.getElementById('m-checkin').value;
+      const outEl = document.getElementById('m-checkout');
+      if (checkIn) {
+        const minOut = addDaysIso(checkIn, 1);
+        outEl.min = minOut;
+        if (!outEl.value || outEl.value <= checkIn) {
+          outEl.value = minOut;
+        }
+      }
+      updateManualQuotePreview();
+    });
     ['m-checkin', 'm-checkout', 'm-paid'].forEach((id) => {
       document.getElementById(id).addEventListener('change', updateManualQuotePreview);
       document.getElementById(id).addEventListener('input', updateManualQuotePreview);
@@ -971,6 +1016,20 @@
       const errEl = document.getElementById('manual-error');
       const submitBtn = document.getElementById('manual-submit');
       errEl.hidden = true;
+
+      const checkIn = document.getElementById('m-checkin').value;
+      const checkOut = document.getElementById('m-checkout').value;
+      if (!editingReservation && checkIn < todayLagosIso()) {
+        errEl.hidden = false;
+        errEl.textContent = 'Check-in date cannot be in the past.';
+        return;
+      }
+      if (!checkIn || !checkOut || checkOut <= checkIn) {
+        errEl.hidden = false;
+        errEl.textContent = 'Check-out date must be after check-in date.';
+        return;
+      }
+
       submitBtn.disabled = true;
       submitBtn.textContent = 'Saving…';
 

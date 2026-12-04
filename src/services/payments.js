@@ -40,7 +40,7 @@ async function enqueueNotificationAndEmail(env, payload) {
   }
 }
 
-export async function createOrReusePaymentLink(db, env, reservation, requestOrigin = null) {
+export async function createOrReusePaymentLink(db, env, reservation, requestOrigin = null, { forceNew = false } = {}) {
   if (!reservation) {
     throw new Error('Reservation not found.');
   }
@@ -65,18 +65,28 @@ export async function createOrReusePaymentLink(db, env, reservation, requestOrig
     }
   }
 
-  const existing = await db
-    .prepare(
-      `SELECT id, merchant_txn_ref, globalpay_txn_ref, checkout_url, expected_amount, currency, status, created_at
-       FROM dpb_payments
-       WHERE reservation_id = ? AND status = 'pending' AND checkout_url IS NOT NULL
-       ORDER BY created_at DESC
-       LIMIT 1`
-    )
+  const countRow = await db
+    .prepare('SELECT COUNT(*) AS cnt FROM dpb_payments WHERE reservation_id = ?')
     .bind(reservation.id)
     .first();
+  if (Number(countRow?.cnt || 0) >= 8 && forceNew) {
+    throw new Error('Maximum payment retry attempts reached for this reservation. Please contact Front Desk.');
+  }
 
-  if (existing && Number(existing.expected_amount) === amountToCharge) {
+  const existing = !forceNew
+    ? await db
+        .prepare(
+          `SELECT id, merchant_txn_ref, globalpay_txn_ref, checkout_url, expected_amount, currency, status, created_at
+           FROM dpb_payments
+           WHERE reservation_id = ? AND status = 'pending' AND checkout_url IS NOT NULL
+           ORDER BY created_at DESC
+           LIMIT 1`
+        )
+        .bind(reservation.id)
+        .first()
+    : null;
+
+  if (!forceNew && existing && Number(existing.expected_amount) === amountToCharge) {
     return {
       paymentId: existing.id,
       bookingReference: reservation.bookingReference,
@@ -90,6 +100,10 @@ export async function createOrReusePaymentLink(db, env, reservation, requestOrig
       isMock: (env.GLOBALPAY_MODE || 'mock').toLowerCase() !== 'live',
       reused: true,
     };
+  }
+
+  if (Number(countRow?.cnt || 0) >= 8) {
+    throw new Error('Maximum payment link attempts reached for this reservation. Please contact Front Desk.');
   }
 
   const paymentId = generateId('pay');
@@ -214,7 +228,7 @@ export async function verifyAndFinalizePayment(db, env, {
   let rawVerifyPayload = null;
 
   if (mode === 'live') {
-    const refToQuery = globalpayTxnRef || paymentRow.globalpay_txn_ref;
+    const refToQuery = paymentRow.globalpay_txn_ref || globalpayTxnRef;
     rawVerifyPayload = refToQuery
       ? await requeryByGlobalPayRef(env, refToQuery)
       : await requeryByMerchantRef(env, paymentRow.merchant_txn_ref);
@@ -237,8 +251,8 @@ export async function verifyAndFinalizePayment(db, env, {
       amountFromMerchant: Number(record.amountFromMerchant ?? record.inAmount ?? 0),
       amountPaid: Number(record.amountPaid ?? record.amount ?? 0),
       currency: String(record.currency || 'NGN').toUpperCase(),
-      merchantTxnRef: record.merchantTxnref || paymentRow.merchant_txn_ref,
-      globalpayTxnRef: globalpayTxnRef || paymentRow.globalpay_txn_ref || record.retrievalReferenceNumber || null,
+      merchantTxnRef: String(record.merchantTxnref || record.merchantTransactionReference || '').trim(),
+      globalpayTxnRef: paymentRow.globalpay_txn_ref || globalpayTxnRef || record.retrievalReferenceNumber || null,
       chargeBearer: record.chargeBearer || decryptedWebhook?.ChargeOn || null,
       paymentChannel: record.transactionChannel || decryptedWebhook?.PaymentChannel || null,
     };
@@ -330,20 +344,34 @@ export async function verifyAndFinalizePayment(db, env, {
     };
   }
 
-  // 4. Validate amount, currency, reference & reservation state
+  // 4. Validate amount, currency, reference, anti-replay uniqueness & reservation state
+  const duplicateGpRefRow = verifiedData.globalpayTxnRef
+    ? await db
+        .prepare(
+          `SELECT id, reservation_id FROM dpb_payments
+           WHERE globalpay_txn_ref = ? AND status = 'successful' AND id != ?
+           LIMIT 1`
+        )
+        .bind(verifiedData.globalpayTxnRef, paymentRow.id)
+        .first()
+    : null;
+
   const amountMatches = Math.abs(verifiedData.amountFromMerchant - Number(paymentRow.expected_amount)) < 0.01;
   const currencyMatches = verifiedData.currency === String(reservation.currency || 'NGN').toUpperCase();
   const refMatches = verifiedData.merchantTxnRef === paymentRow.merchant_txn_ref;
+  const noDuplicateGpRef = !duplicateGpRefRow;
   const reservationAcceptsConfirmation = ['pending_payment', 'modified', 'confirmed'].includes(reservation.status);
 
-  if (!amountMatches || !currencyMatches || !refMatches || !reservationAcceptsConfirmation) {
-    const mismatchReason = !amountMatches
-      ? `Amount mismatch: expected ${paymentRow.expected_amount}, gateway reported ${verifiedData.amountFromMerchant}`
-      : !currencyMatches
-        ? `Currency mismatch: expected ${reservation.currency}, got ${verifiedData.currency}`
-        : !refMatches
-          ? `Merchant reference mismatch`
-          : `Paid after reservation status became ${reservation.status}`;
+  if (!amountMatches || !currencyMatches || !refMatches || !noDuplicateGpRef || !reservationAcceptsConfirmation) {
+    const mismatchReason = !noDuplicateGpRef
+      ? `Duplicate GlobalPay transaction reference detected (${verifiedData.globalpayTxnRef})`
+      : !amountMatches
+        ? `Amount mismatch: expected ${paymentRow.expected_amount}, gateway reported ${verifiedData.amountFromMerchant}`
+        : !currencyMatches
+          ? `Currency mismatch: expected ${reservation.currency}, got ${verifiedData.currency}`
+          : !refMatches
+            ? `Merchant reference mismatch (expected ${paymentRow.merchant_txn_ref}, got ${verifiedData.merchantTxnRef || 'missing'})`
+            : `Paid after reservation status became ${reservation.status}`;
 
     await db.batch([
       db
@@ -521,17 +549,28 @@ export async function getPaymentStatusForReservation(db, env, bookingReference) 
     reservation.latestPayment &&
     (reservation.latestPayment.status === 'pending' || reservation.latestPayment.status === 'processing')
   ) {
-    try {
-      await verifyAndFinalizePayment(db, env, {
-        merchantTxnRef: reservation.latestPayment.merchantTxnRef,
-        globalpayTxnRef: reservation.latestPayment.globalpayTxnRef,
-        source: 'status_poll_requery',
-      });
-    } catch (err) {
-      console.warn('[Payment Poll Requery]', err.message);
+    const ageRow = await db
+      .prepare(
+        `SELECT (strftime('%s', 'now') - strftime('%s', COALESCE(updated_at, created_at))) AS age_sec
+         FROM dpb_payments WHERE id = ?`
+      )
+      .bind(reservation.latestPayment.id)
+      .first();
+    const ageSec = Number(ageRow?.age_sec ?? 999);
+    // Requery immediately when status is still 'pending' or if >= 10s have elapsed since last check
+    if (reservation.latestPayment.status === 'pending' || ageSec >= 10) {
+      try {
+        await verifyAndFinalizePayment(db, env, {
+          merchantTxnRef: reservation.latestPayment.merchantTxnRef,
+          globalpayTxnRef: reservation.latestPayment.globalpayTxnRef,
+          source: 'status_poll_requery',
+        });
+      } catch (err) {
+        console.warn('[Payment Poll Requery]', err.message);
+      }
+      const refreshed = await getReservationByReference(db, bookingReference);
+      if (refreshed) return formatStatusPayload(refreshed, env);
     }
-    const refreshed = await getReservationByReference(db, bookingReference);
-    if (refreshed) return formatStatusPayload(refreshed, env);
   }
 
   return formatStatusPayload(reservation, env);

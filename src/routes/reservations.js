@@ -34,7 +34,14 @@ export async function handleReservationsRoute(request, env, pathname) {
 
     try {
       const reservation = await createPendingReservation(env.DB, env, {
-        ...body,
+        guestName: body.guestName,
+        guestEmail: body.guestEmail,
+        guestPhone: body.guestPhone,
+        checkIn: body.checkIn,
+        checkOut: body.checkOut,
+        numGuests: body.numGuests,
+        specialRequests: body.specialRequests,
+        items: body.items,
         source: 'online',
         sessionId: session?.id || null,
       });
@@ -67,7 +74,10 @@ export async function handleReservationsRoute(request, env, pathname) {
     const reservation = await getReservationByReference(env.DB, getMatch[1]);
     if (!reservation) return errorJson('Reservation not found.', 404, 'NOT_FOUND');
 
-    if (reservation.sessionId && reservation.sessionId !== session.id) {
+    const isOwner =
+      reservation.sessionId === session.id ||
+      session.draft?.verifiedBookingRef === reservation.bookingReference;
+    if (!isOwner) {
       return errorJson('Access denied for this reservation.', 403, 'FORBIDDEN');
     }
 
@@ -84,8 +94,14 @@ export async function handleReservationsRoute(request, env, pathname) {
 
     const existing = await getReservationByReference(env.DB, cancelMatch[1]);
     if (!existing) return errorJson('Reservation not found.', 404, 'NOT_FOUND');
-    if (existing.sessionId && existing.sessionId !== session.id) {
+    const isOwner =
+      existing.sessionId === session.id ||
+      session.draft?.verifiedBookingRef === existing.bookingReference;
+    if (!isOwner) {
       return errorJson('Access denied for this reservation.', 403, 'FORBIDDEN');
+    }
+    if (existing.status !== 'pending_payment') {
+      return errorJson('Confirmed or modified bookings must be cancelled through Front Desk (+234 915 311 1592).', 403, 'FORBIDDEN');
     }
 
     try {

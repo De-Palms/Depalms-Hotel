@@ -33,7 +33,10 @@ export async function handlePaymentsRoute(request, env, pathname) {
 
     const reservation = await getReservationByReference(env.DB, ref);
     if (!reservation) return errorJson('Reservation not found.', 404, 'NOT_FOUND');
-    if (reservation.sessionId && reservation.sessionId !== session.id) {
+    const isOwner =
+      reservation.sessionId === session.id ||
+      session.draft?.verifiedBookingRef === reservation.bookingReference;
+    if (!isOwner) {
       return errorJson('Access denied for this reservation.', 403, 'FORBIDDEN');
     }
 
@@ -56,6 +59,48 @@ export async function handlePaymentsRoute(request, env, pathname) {
     const status = await getPaymentStatusForReservation(env.DB, env, statusMatch[1]);
     if (!status) return errorJson('Reservation not found.', 404, 'NOT_FOUND');
     return json(status);
+  }
+
+  // 2b. Retry declined/failed payment with a brand-new merchantTxnRef (proof via previousMerchantTxnRef)
+  const retryMatch = pathname.match(/^\/api\/payments\/([A-Za-z0-9-]+)\/retry$/);
+  if (retryMatch && request.method === 'POST') {
+    const ref = sanitizeText(retryMatch[1], 32).toUpperCase();
+    const body = await readJsonBody(request);
+    if (!body) return errorJson('Invalid JSON payload.', 400);
+
+    const prevTxnRef = sanitizeText(body.previousMerchantTxnRef || body.txn || '', 80);
+    if (!prevTxnRef) {
+      return errorJson('Previous transaction reference is required to retry payment.', 400);
+    }
+
+    const reservation = await getReservationByReference(env.DB, ref);
+    if (!reservation) return errorJson('Reservation not found.', 404, 'NOT_FOUND');
+
+    const prevPayment = await env.DB
+      .prepare(
+        `SELECT id, status FROM dpb_payments
+         WHERE reservation_id = ? AND merchant_txn_ref = ?
+         LIMIT 1`
+      )
+      .bind(reservation.id, prevTxnRef)
+      .first();
+
+    if (!prevPayment) {
+      return errorJson('Invalid transaction reference for this reservation.', 403, 'FORBIDDEN');
+    }
+
+    try {
+      const paymentLink = await createOrReusePaymentLink(
+        env.DB,
+        env,
+        reservation,
+        new URL(request.url).origin,
+        { forceNew: true }
+      );
+      return json({ paymentLink });
+    } catch (err) {
+      return errorJson(err.message, 400, 'PAYMENT_RETRY_ERROR');
+    }
   }
 
   // 3. GlobalPay encrypted AES-128-CBC webhook endpoint

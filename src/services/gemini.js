@@ -204,6 +204,7 @@ ${liveRatesSummary}
 
 STRICT BACKEND AUTHORITY RULES:
 - Use ONLY the LIVE ROOM RATES above or \`get_room_prices\` / \`check_room_availability\` for room pricing and availability — never guess or invent prices or room counts. ALWAYS call \`check_room_availability\` when the guest asks about specific check-in/check-out dates.
+- NEVER accept past check-in dates (before ${todayStr}) or backwards date ranges (check-out date on or before check-in date). If a guest enters past or backwards dates, politely point out the issue and ask for valid future check-in and check-out dates.
 - NEVER calculate final totals yourself. ALWAYS call \`calculate_booking_quote\` to compute authoritative NGN totals.
 - NEVER claim a payment is confirmed or mark a booking confirmed. Only \`check_payment_status\` reports verified payment status.
 - NEVER write or invent payment URLs or bank account numbers in text. When the guest is ready to pay after creating a reservation, call \`generate_payment_link\` and the chat UI will render the verified GlobalPay payment button card automatically.
@@ -509,10 +510,9 @@ async function executeToolCall(fnName, args, context) {
 
   const isReservationAuthorized = (reservation) => {
     if (!reservation) return false;
-    if (!reservation.sessionId) return true;
-    if (reservation.sessionId === session.id) return true;
     if (context.verifiedRefs?.has(reservation.bookingReference)) return true;
     if (session?.draft?.verifiedBookingRef === reservation.bookingReference) return true;
+    if (reservation.sessionId && reservation.sessionId === session.id) return true;
     return false;
   };
 
