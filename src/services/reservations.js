@@ -437,6 +437,14 @@ export async function modifyReservation(
   const newTotal = quote.totalAmount;
   const balanceRemaining = Math.max(0, newTotal - alreadyPaid);
 
+  if (actor?.type !== 'staff' && alreadyPaid > 0 && newTotal < alreadyPaid) {
+    const err = new Error(
+      'Downgrading or reducing an already-paid reservation must be handled by our Front Desk team so they can assist with any rate difference or credit. Please call +234 915 311 1592 or contact Front Desk on WhatsApp.'
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
   let nextStatus = existing.status;
   let nextPaymentStatus = existing.paymentStatus;
   if (balanceRemaining > 0) {
