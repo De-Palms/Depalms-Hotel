@@ -76,6 +76,11 @@
     return `<span class="room-price-wrap" data-room-price><span class="room-price-tag">${info.formattedEffective}<small>/night</small></span></span>`;
   }
 
+  function buildRoomChatPrompt(roomName, formattedEffective) {
+    const rateSuffix = formattedEffective ? ` (${formattedEffective}/night)` : '';
+    return `Tell me more about the ${roomName}${rateSuffix} — its pricing, inclusions, and availability.`;
+  }
+
   const roomsContainer = document.querySelector('[data-rooms]');
   if (roomsContainer && data.rooms) {
     roomsContainer.innerHTML = data.rooms.map((room, index) => {
@@ -99,16 +104,13 @@
       const featureList = room.features || [room.details];
       const featuresMarkup = featureList.map((f) => `<span class="room-feature">${getFeatureIcon(f)}<span>${f}</span></span>`).join('');
 
-      // Prefilled WhatsApp booking message specifically naming this room with rate
       const priceInfo = getActiveRoomDisplayPrice(room);
-      const rateSuffix = priceInfo.formattedEffective ? ` (${priceInfo.formattedEffective}/night)` : '';
-      const roomBookingMsg = `Hello De Palms, I would like to book the ${room.name}${rateSuffix}.`;
-      const roomWhatsAppUrl = createWhatsAppLink(roomBookingMsg);
+      const priceTextAttr = priceInfo.formattedEffective ? ` data-room-price-text="${priceInfo.formattedEffective}"` : '';
       const priceMarkup = renderRoomPriceMarkup(room);
       const slugAttr = room.slug ? ` data-room-slug="${room.slug}"` : '';
       const hiddenAttr = room.isActive === false ? ' hidden' : '';
 
-      return `<article class="room-card"${slugAttr}${hiddenAttr}>${mediaContent}<div class="room-meta"><div><div class="room-header-row"><h3><a class="room-title-link" href="${roomWhatsAppUrl}" target="_blank" rel="noreferrer" aria-label="Book ${room.name} on WhatsApp">${room.name}</a></h3>${priceMarkup}</div><p class="lede">${room.description}</p><div class="room-features">${featuresMarkup}</div></div><a class="room-link" href="${roomWhatsAppUrl}" target="_blank" rel="noreferrer" aria-label="Book ${room.name} on WhatsApp">↗</a></div></article>`;
+      return `<article class="room-card" data-room-chat data-room-name="${room.name}"${priceTextAttr}${slugAttr}${hiddenAttr} tabindex="0">${mediaContent}<div class="room-meta"><div><div class="room-header-row"><h3><a class="room-title-link" href="#chat" aria-label="Ask concierge about ${room.name}">${room.name}</a></h3>${priceMarkup}</div><p class="lede">${room.description}</p><div class="room-features">${featuresMarkup}</div></div><a class="room-link" href="#chat" aria-label="Ask concierge about ${room.name}">↗</a></div></article>`;
     }).join('');
 
     // Hydrate live normal/discount room prices from D1 backend when available
@@ -141,15 +143,41 @@
           }
 
           const info = getActiveRoomDisplayPrice(updatedRoom);
-          const rateSuffix = info.formattedEffective ? ` (${info.formattedEffective}/night)` : '';
-          const updatedWaUrl = createWhatsAppLink(`Hello De Palms, I would like to book the ${updatedRoom.name}${rateSuffix}.`);
-          const titleLink = card.querySelector('.room-title-link');
-          const cardLink = card.querySelector('.room-link');
-          if (titleLink) titleLink.href = updatedWaUrl;
-          if (cardLink) cardLink.href = updatedWaUrl;
+          card.setAttribute('data-room-name', updatedRoom.name);
+          if (info.formattedEffective) {
+            card.setAttribute('data-room-price-text', info.formattedEffective);
+          }
         });
       })
       .catch(() => { /* Static fallback remains rendered */ });
+
+    const triggerRoomChat = (card, event) => {
+      const roomName = card.getAttribute('data-room-name') || 'room';
+      const roomPriceText = card.getAttribute('data-room-price-text') || '';
+      const prompt = buildRoomChatPrompt(roomName, roomPriceText);
+      if (typeof window.openLiveChatWithMessage === 'function') {
+        window.openLiveChatWithMessage(prompt, event);
+        return;
+      }
+      window.open(createWhatsAppLink(prompt), '_blank', 'noreferrer');
+    };
+
+    roomsContainer.addEventListener('click', (e) => {
+      if (e.target.closest('[data-video-toggle]')) return;
+      const card = e.target.closest('.room-card[data-room-chat]');
+      if (!card) return;
+      e.preventDefault();
+      triggerRoomChat(card, e);
+    });
+
+    roomsContainer.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      if (e.target.closest('[data-video-toggle], a')) return;
+      const card = e.target.closest('.room-card[data-room-chat]');
+      if (!card) return;
+      e.preventDefault();
+      triggerRoomChat(card, e);
+    });
 
     document.querySelectorAll('[data-video-toggle]').forEach((btn) => {
       btn.addEventListener('click', (e) => {

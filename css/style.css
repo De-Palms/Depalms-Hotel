@@ -76,3 +76,4 @@
 .spa-phone-tag{margin-top:18px;display:flex;align-items:center;gap:9px;font:500 .76rem var(--mono);color:#fff;letter-spacing:.08em}
 .spa-contact-card .button{margin-top:22px;width:100%;background:#fff;color:var(--green);border-color:#fff}
 .spa-contact-card .button:hover{background:var(--soft-green);color:#fff;border-color:var(--soft-green)}
+.room-card{cursor:pointer}

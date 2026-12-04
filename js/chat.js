@@ -1023,7 +1023,7 @@
 
     document.addEventListener('click', (e) => {
       if (!isOpen) return;
-      if (e.target.closest('[data-open-chat]')) return;
+      if (e.target.closest('[data-open-chat], [data-room-chat]')) return;
       if ($root && !$root.contains(e.target)) toggleWidget(false);
     });
 
@@ -1043,6 +1043,19 @@
       if ($root) $root.style.display = '';
     }
     toggleWidget(true);
+  };
+
+  window.openLiveChatWithMessage = function (message, event) {
+    window.openLiveChat(event);
+    const text = typeof message === 'string' ? message.trim() : '';
+    if (!text || !$chatInput) return;
+    if (!isWaiting) {
+      $chatInput.value = text;
+      sendMessage();
+    } else {
+      $chatInput.value = text;
+      $chatInput.focus();
+    }
   };
 
   function wireOpenChatTriggers() {
