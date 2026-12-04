@@ -73,20 +73,42 @@ export async function createOrReusePaymentLink(db, env, reservation, requestOrig
     throw new Error('Maximum payment retry attempts reached for this reservation. Please contact Front Desk.');
   }
 
-  const existing = !forceNew
-    ? await db
-        .prepare(
-          `SELECT id, merchant_txn_ref, globalpay_txn_ref, checkout_url, expected_amount, currency, status, created_at
-           FROM dpb_payments
-           WHERE reservation_id = ? AND status = 'pending' AND checkout_url IS NOT NULL
-           ORDER BY created_at DESC
-           LIMIT 1`
-        )
-        .bind(reservation.id)
-        .first()
-    : null;
+  const mode = (env.GLOBALPAY_MODE || 'mock').toLowerCase();
+  const existing = await db
+    .prepare(
+      `SELECT id, merchant_txn_ref, globalpay_txn_ref, checkout_url, expected_amount, currency, status, created_at
+       FROM dpb_payments
+       WHERE reservation_id = ? AND status = 'pending' AND checkout_url IS NOT NULL
+       ORDER BY created_at DESC
+       LIMIT 1`
+    )
+    .bind(reservation.id)
+    .first();
 
-  if (!forceNew && existing && Number(existing.expected_amount) === amountToCharge) {
+  const existingIsMock = Boolean(existing?.checkout_url && existing.checkout_url.includes('mock=1'));
+  const existingMatchesMode = existing ? (mode === 'live' ? !existingIsMock : existingIsMock) : false;
+
+  let stillReusablePending = Boolean(existing && existingMatchesMode);
+  if (existing && mode === 'live' && !existingIsMock) {
+    try {
+      const liveCheck = await verifyAndFinalizePayment(db, env, {
+        merchantTxnRef: existing.merchant_txn_ref,
+        globalpayTxnRef: existing.globalpay_txn_ref,
+        source: 'pre_link_requery',
+      });
+      if (liveCheck?.status === 'successful') {
+        throw new Error(`Reservation ${reservation.bookingReference} is already paid in full.`);
+      }
+      if (liveCheck?.status === 'failed' || liveCheck?.status === 'manual_review') {
+        stillReusablePending = false;
+      }
+    } catch (err) {
+      if (err.message && err.message.includes('already paid in full')) throw err;
+      console.warn('[Pre-Link GlobalPay Requery]', err.message);
+    }
+  }
+
+  if (!forceNew && existing && existingMatchesMode && stillReusablePending && Number(existing.expected_amount) === amountToCharge) {
     return {
       paymentId: existing.id,
       bookingReference: reservation.bookingReference,
@@ -97,7 +119,7 @@ export async function createOrReusePaymentLink(db, env, reservation, requestOrig
       formattedAmount: formatNaira(existing.expected_amount),
       currency: existing.currency,
       holdExpiresAt: reservation.holdExpiresAt,
-      isMock: (env.GLOBALPAY_MODE || 'mock').toLowerCase() !== 'live',
+      isMock: mode !== 'live',
       reused: true,
     };
   }
@@ -111,7 +133,6 @@ export async function createOrReusePaymentLink(db, env, reservation, requestOrig
   const baseOrigin = (requestOrigin || env.APP_BASE_URL || 'https://depalmshotel.com').replace(/\/+$/, '');
   const redirectUrl = `${baseOrigin}/payment-return.html?ref=${encodeURIComponent(reservation.bookingReference)}&txn=${encodeURIComponent(merchantTxnRef)}`;
 
-  const mode = (env.GLOBALPAY_MODE || 'mock').toLowerCase();
   let checkoutUrl = '';
   let globalpayTxnRef = null;
 
@@ -135,7 +156,19 @@ export async function createOrReusePaymentLink(db, env, reservation, requestOrig
     globalpayTxnRef = `MOCKGP-${randomTokenHex(6).toUpperCase()}`;
   }
 
-  await db.batch([
+  const batchStmts = [];
+  if (existing?.id) {
+    batchStmts.push(
+      db
+        .prepare(
+          `UPDATE dpb_payments
+           SET status = 'failed', updated_at = datetime('now')
+           WHERE id = ? AND status = 'pending'`
+        )
+        .bind(existing.id)
+    );
+  }
+  batchStmts.push(
     db
       .prepare(
         `INSERT INTO dpb_payments (
@@ -160,8 +193,10 @@ export async function createOrReusePaymentLink(db, env, reservation, requestOrig
              updated_at = datetime('now')
          WHERE id = ?`
       )
-      .bind(reservation.id),
-  ]);
+      .bind(reservation.id)
+  );
+
+  await db.batch(batchStmts);
 
   return {
     paymentId,

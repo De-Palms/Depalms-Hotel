@@ -111,6 +111,11 @@ const TOOL_DECLARATIONS = [
       type: 'OBJECT',
       properties: {
         bookingReference: { type: 'STRING', description: 'Booking reference (e.g. DP-494458).' },
+        forceNew: {
+          type: 'BOOLEAN',
+          description:
+            'Set to true whenever the guest says their previous payment failed, declined, had an error, or asks for a new/fresh payment link to retry.',
+        },
       },
       required: ['bookingReference'],
     },
@@ -208,6 +213,7 @@ STRICT BACKEND AUTHORITY RULES:
 - NEVER calculate final totals yourself. ALWAYS call \`calculate_booking_quote\` to compute authoritative NGN totals.
 - NEVER claim a payment is confirmed or mark a booking confirmed. Only \`check_payment_status\` reports verified payment status.
 - NEVER write or invent payment URLs or bank account numbers in text. When the guest is ready to pay after creating a reservation, call \`generate_payment_link\` and the chat UI will render the verified GlobalPay payment button card automatically.
+- If a guest says their payment failed/declined or asks for a new payment link to retry, ALWAYS call \`generate_payment_link\` with \`forceNew: true\` so GlobalPay generates a brand-new transaction reference and fresh checkout link.
 
 BOOKING FLOW:
 1. Collect missing details naturally: check-in date, check-out date, room category & quantity, number of guests, full name, email address, and phone number.
@@ -524,7 +530,9 @@ async function executeToolCall(fnName, args, context) {
       throw new Error('This reservation belongs to a different session. Please verify with your booking reference and surname or email first.');
     }
 
-    const paymentLink = await createOrReusePaymentLink(db, env, reservation, requestOrigin);
+    const paymentLink = await createOrReusePaymentLink(db, env, reservation, requestOrigin, {
+      forceNew: Boolean(args.forceNew),
+    });
     const refreshed = await getReservationByReference(db, reservation.bookingReference);
     context.latestReservation = refreshed;
     collectedCards.push({ type: 'payment_link', paymentLink, reservation: refreshed });

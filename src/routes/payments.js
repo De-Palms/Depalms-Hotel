@@ -45,7 +45,8 @@ export async function handlePaymentsRoute(request, env, pathname) {
         env.DB,
         env,
         reservation,
-        new URL(request.url).origin
+        new URL(request.url).origin,
+        { forceNew: Boolean(body.forceNew) }
       );
       return json({ paymentLink });
     } catch (err) {
