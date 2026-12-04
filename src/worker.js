@@ -56,13 +56,17 @@ export default {
       }
     }
 
-    if (pathname === '/admin') {
-      return Response.redirect(`${url.origin}/admin/`, 302);
+    if (pathname === '/frontdesk') {
+      return Response.redirect(`${url.origin}/frontdesk/`, 302);
+    }
+
+    if (pathname === '/admin' || pathname === '/admin/') {
+      return Response.redirect(`${url.origin}/frontdesk/`, 302);
     }
 
     if (env.ASSETS) {
       const assetRes = await env.ASSETS.fetch(request);
-      return pathname.startsWith('/admin')
+      return pathname.startsWith('/frontdesk') || pathname.startsWith('/admin')
         ? withSecurityHeaders(assetRes, pathname)
         : assetRes;
     }

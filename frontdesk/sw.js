@@ -1,10 +1,10 @@
-const CACHE_NAME = 'dp-admin-shell-v1';
+const CACHE_NAME = 'dp-frontdesk-shell-v2';
 const SHELL_ASSETS = [
-  '/admin/',
-  '/admin/index.html',
-  '/admin/admin.css',
-  '/admin/app.js',
-  '/admin/manifest.webmanifest',
+  '/frontdesk/',
+  '/frontdesk/index.html',
+  '/frontdesk/admin.css',
+  '/frontdesk/app.js',
+  '/frontdesk/manifest.webmanifest',
   '/assets/logo/Logo-icon.png',
   '/assets/logo/android-chrome-192x192.png',
 ];
@@ -40,7 +40,7 @@ self.addEventListener('push', (event) => {
     title: 'De Palms Front Desk Alert',
     body: 'New reservation or payment update.',
     tag: `dpb-${Date.now()}`,
-    url: '/admin/',
+    url: '/frontdesk/',
   };
 
   try {
@@ -64,7 +64,7 @@ self.addEventListener('push', (event) => {
         renotify: true,
         requireInteraction: true,
         vibrate: [350, 120, 350, 120, 500],
-        data: { url: payload.url || '/admin/' },
+        data: { url: payload.url || '/frontdesk/' },
       });
 
       const clientsList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
@@ -77,11 +77,11 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = event.notification.data?.url || '/admin/';
+  const targetUrl = event.notification.data?.url || '/frontdesk/';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientsList) => {
       for (const client of clientsList) {
-        if (client.url.includes('/admin') && 'focus' in client) {
+        if (client.url.includes('/frontdesk') && 'focus' in client) {
           return client.focus();
         }
       }

@@ -9,7 +9,7 @@
 /js/*
   Cache-Control: public, max-age=0, must-revalidate
 
-/admin/*
+/frontdesk/*
   Cache-Control: no-store
   X-Frame-Options: DENY
 

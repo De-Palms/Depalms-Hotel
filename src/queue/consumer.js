@@ -17,7 +17,7 @@ export async function processBackgroundJob(job, env) {
       title: `Booking Confirmed — ${job.bookingReference}`,
       message: job.pushMessage || `Reservation ${job.bookingReference} has been confirmed.`,
       tag: `confirmed-${job.bookingReference}`,
-      url: '/admin/',
+      url: '/frontdesk/',
     });
     return;
   }
@@ -39,7 +39,7 @@ export async function processBackgroundJob(job, env) {
       title: job.title || 'De Palms Front Desk Alert',
       message: job.message || 'New reservation activity.',
       tag: job.tag,
-      url: job.url || '/admin/',
+      url: job.url || '/frontdesk/',
     });
   }
 }

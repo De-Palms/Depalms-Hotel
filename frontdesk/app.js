@@ -131,7 +131,7 @@
         renotify: true,
         requireInteraction: true,
         vibrate: [350, 120, 350, 120, 500],
-        data: { url: '/admin/' },
+        data: { url: '/frontdesk/' },
       });
     } else {
       new Notification(title, { body, icon: '/assets/logo/android-chrome-192x192.png', tag });
@@ -201,7 +201,7 @@
   async function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
     try {
-      swRegistration = await navigator.serviceWorker.register('/admin/sw.js', { scope: '/admin/' });
+      swRegistration = await navigator.serviceWorker.register('/frontdesk/sw.js', { scope: '/frontdesk/' });
       navigator.serviceWorker.addEventListener('message', (event) => {
         if (event.data?.type === 'PLAY_ALERT_TONE' && soundEnabled) {
           playLoudAlertTone();
@@ -1190,6 +1190,18 @@
     document.getElementById('btn-read-all').addEventListener('click', async () => {
       await api('/api/admin/notifications/read-all', { method: 'POST' });
       await loadNotifications(false);
+    });
+
+    // Password visibility toggle
+    document.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-toggle-password]');
+      if (!btn) return;
+      const input = document.getElementById(btn.getAttribute('data-toggle-password'));
+      if (!input) return;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+      btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
     });
   }
 

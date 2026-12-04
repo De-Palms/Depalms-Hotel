@@ -93,7 +93,7 @@ export function withSecurityHeaders(response, pathname) {
   headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
 
-  if (pathname.startsWith('/api/') || pathname.startsWith('/admin')) {
+  if (pathname.startsWith('/api/') || pathname.startsWith('/frontdesk') || pathname.startsWith('/admin')) {
     headers.set('X-Frame-Options', 'DENY');
   } else {
     headers.set('X-Frame-Options', 'SAMEORIGIN');

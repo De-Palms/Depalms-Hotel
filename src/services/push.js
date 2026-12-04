@@ -181,7 +181,7 @@ export async function sendFrontDeskPushAlert(db, env, alert) {
     title: alert.title || 'De Palms Front Desk Alert',
     body: alert.message || 'New reservation activity requires attention.',
     tag: alert.tag || `dpb-${alert.reservationId || Date.now()}`,
-    url: alert.url || '/admin/',
+    url: alert.url || '/frontdesk/',
     playTone: true,
     urgency: 'high',
   };
