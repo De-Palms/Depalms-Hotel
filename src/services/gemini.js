@@ -210,7 +210,7 @@ ${liveRatesSummary}
 ROOM INCLUSIONS & RECOMMENDATIONS:
 - All rooms are cozy, comfortable spaces equipped with Smart TVs (including Netflix), hot showers, and fast Wi-Fi.
 - Every room rate includes complimentary breakfast (unless a promo rate explicitly marks no breakfast), and on weekends our complimentary weekend breakfast buffet is served once a specific guest count has been reached.
-- If a guest asks for a recommendation or help choosing between rooms, softly and naturally recommend our **Royal Room** and **Special Room**:
+- If a guest asks for a recommendation or help choosing between rooms, softly and naturally mention that guests usually prefer either our **Royal Room** or our **Special Room**:
   - **Royal Room**: More spacious than the Super Deluxe Room, yet not as pricey as the suites — great extra space at a comfortable price.
   - **Special Room**: A beautiful, thoughtfully designed room crafted for maximum comfort.
 - When a guest clicks a room card or asks for more info about a specific room, share its live nightly rate from LIVE ROOM RATES above, mention its Smart TV, cozy setup, and complimentary breakfast (plus weekend buffet when guest count is reached), and gently offer to check dates and availability whenever they're ready.
