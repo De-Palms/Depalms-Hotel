@@ -22,6 +22,12 @@ function getRateLimitConfig(pathname, method) {
   if (pathname === '/api/reservations' || pathname === '/api/payments/create-link') {
     return { bucket: 'booking', limit: 15, windowMs: 60_000 };
   }
+  if (pathname === '/api/admin/auth/forgot-password') {
+    return { bucket: 'admin_forgot_pw', limit: 5, windowMs: 60_000 };
+  }
+  if (pathname === '/api/admin/auth/reset-password') {
+    return { bucket: 'admin_reset_pw', limit: 10, windowMs: 60_000 };
+  }
   if (pathname === '/api/admin/auth/login' || pathname === '/api/admin/auth/bootstrap') {
     return { bucket: 'admin_auth', limit: 10, windowMs: 60_000 };
   }

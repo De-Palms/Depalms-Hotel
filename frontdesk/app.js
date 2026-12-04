@@ -9,6 +9,7 @@
   let roomPricesList = [];
   let staffList = [];
   let editingReservation = null;
+  let resettingStaffUser = null;
   let notificationsList = [];
   let lastSeenNotifId = null;
   let soundEnabled = localStorage.getItem('dp_admin_sound') === '1';
@@ -212,8 +213,68 @@
     }
   }
 
+  function setAuthView(mode) {
+    const title = document.getElementById('auth-title');
+    const sub = document.getElementById('auth-sub');
+    const authForm = document.getElementById('auth-form');
+    const forgotForm = document.getElementById('forgot-form');
+    const resetForm = document.getElementById('reset-form');
+    const forgotRow = document.getElementById('auth-forgot-row');
+    const errEl = document.getElementById('auth-error');
+    const okEl = document.getElementById('auth-success');
+
+    errEl.hidden = true;
+    if (mode !== 'login') {
+      okEl.hidden = true;
+    }
+
+    authForm.hidden = mode !== 'login';
+    forgotForm.hidden = mode !== 'forgot';
+    resetForm.hidden = mode !== 'reset';
+
+    if (mode === 'forgot') {
+      title.textContent = 'Reset Password';
+      sub.textContent = 'Enter your registered staff email to receive a 15-minute reset link.';
+      const loginEmail = document.getElementById('auth-email').value.trim();
+      if (loginEmail && !document.getElementById('forgot-email').value) {
+        document.getElementById('forgot-email').value = loginEmail;
+      }
+      return;
+    }
+
+    if (mode === 'reset') {
+      title.textContent = 'Set New Password';
+      sub.textContent = 'Enter the reset code from your email and choose a new password.';
+      return;
+    }
+
+    const nameField = document.getElementById('auth-name-field');
+    const submitBtn = document.getElementById('auth-submit');
+    if (isBootstrapMode) {
+      title.textContent = 'Create First Admin Account';
+      sub.textContent = 'No staff accounts exist yet. Create the initial Front Desk Admin login.';
+      nameField.hidden = false;
+      document.getElementById('auth-name').required = true;
+      submitBtn.textContent = 'Create Admin & Enter';
+      if (forgotRow) forgotRow.hidden = true;
+    } else {
+      title.textContent = 'Staff Sign In';
+      sub.textContent = 'Sign in to manage reservations, payments, and room rates.';
+      nameField.hidden = true;
+      document.getElementById('auth-name').required = false;
+      submitBtn.textContent = 'Sign In';
+      if (forgotRow) forgotRow.hidden = false;
+    }
+  }
+
   /* ─── Auth Flow ─────────────────────────────────────────── */
   async function checkAuth() {
+    const params = new URLSearchParams(window.location.search);
+    const resetTokenParam = (params.get('reset') || '').trim();
+    if (resetTokenParam) {
+      window.history.replaceState({}, '', '/frontdesk/');
+    }
+
     const data = await api('/api/admin/auth/me');
     if (data.authenticated && data.user) {
       currentUser = data.user;
@@ -225,23 +286,11 @@
     document.getElementById('auth-screen').hidden = false;
     document.getElementById('app-shell').hidden = true;
 
-    const title = document.getElementById('auth-title');
-    const sub = document.getElementById('auth-sub');
-    const nameField = document.getElementById('auth-name-field');
-    const submitBtn = document.getElementById('auth-submit');
-
-    if (isBootstrapMode) {
-      title.textContent = 'Create First Admin Account';
-      sub.textContent = 'No staff accounts exist yet. Create the initial Front Desk Admin login.';
-      nameField.hidden = false;
-      document.getElementById('auth-name').required = true;
-      submitBtn.textContent = 'Create Admin & Enter';
+    if (resetTokenParam && !isBootstrapMode) {
+      document.getElementById('reset-token').value = resetTokenParam;
+      setAuthView('reset');
     } else {
-      title.textContent = 'Staff Sign In';
-      sub.textContent = 'Sign in to manage reservations, payments, and room rates.';
-      nameField.hidden = true;
-      document.getElementById('auth-name').required = false;
-      submitBtn.textContent = 'Sign In';
+      setAuthView('login');
     }
   }
 
@@ -724,21 +773,35 @@
     const tbody = document.getElementById('staff-tbody');
     if (!tbody) return;
     if (!staffList.length) {
-      tbody.innerHTML = '<tr><td colspan="5" style="padding:20px;text-align:center;color:var(--muted);">No staff accounts found.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="6" style="padding:20px;text-align:center;color:var(--muted);">No staff accounts found.</td></tr>';
       return;
     }
     tbody.innerHTML = staffList
-      .map(
-        (u) => `
+      .map((u) => {
+        const isSelf = currentUser && u.id === currentUser.id;
+        const active = Boolean(u.is_active);
+        return `
           <tr>
             <td><strong>${esc(u.name)}</strong></td>
             <td class="mono">${esc(u.email)}</td>
             <td>${u.role === 'admin' ? '<span class="badge badge--confirmed">ADMIN</span>' : '<span class="badge badge--pending">FRONT DESK</span>'}</td>
-            <td>${u.is_active ? '<span class="badge badge--confirmed">ACTIVE</span>' : '<span class="badge badge--muted">DISABLED</span>'}</td>
+            <td>${active ? '<span class="badge badge--confirmed">ACTIVE</span>' : '<span class="badge badge--muted">DISABLED</span>'}</td>
             <td class="mono">${esc(u.created_at || '')}</td>
+            <td>
+              <div class="staff-actions">
+                <button type="button" class="btn btn--outline btn--sm" data-staff-reset="${esc(u.id)}">Reset Password</button>
+                ${
+                  isSelf
+                    ? '<span class="staff-self-tag">Current account</span>'
+                    : active
+                      ? `<button type="button" class="btn btn--danger btn--sm" data-staff-toggle="${esc(u.id)}" data-next-active="0">Disable</button>`
+                      : `<button type="button" class="btn btn--outline btn--sm" data-staff-toggle="${esc(u.id)}" data-next-active="1">Enable</button>`
+                }
+              </div>
+            </td>
           </tr>
-        `
-      )
+        `;
+      })
       .join('');
   }
 
@@ -949,7 +1012,9 @@
     document.getElementById('auth-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const errEl = document.getElementById('auth-error');
+      const okEl = document.getElementById('auth-success');
       errEl.hidden = true;
+      okEl.hidden = true;
       const email = document.getElementById('auth-email').value;
       const password = document.getElementById('auth-password').value;
       const name = document.getElementById('auth-name').value;
@@ -965,6 +1030,77 @@
       } catch (err) {
         errEl.hidden = false;
         errEl.textContent = err.message;
+      }
+    });
+
+    document.getElementById('btn-show-forgot').addEventListener('click', () => setAuthView('forgot'));
+    document.getElementById('btn-show-reset').addEventListener('click', () => setAuthView('reset'));
+    document.getElementById('btn-back-login-1').addEventListener('click', () => setAuthView('login'));
+    document.getElementById('btn-back-login-2').addEventListener('click', () => setAuthView('login'));
+
+    document.getElementById('forgot-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById('auth-error');
+      const okEl = document.getElementById('auth-success');
+      const submitBtn = document.getElementById('forgot-submit');
+      errEl.hidden = true;
+      okEl.hidden = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Sending…';
+
+      try {
+        const email = document.getElementById('forgot-email').value.trim();
+        const res = await api('/api/admin/auth/forgot-password', {
+          method: 'POST',
+          body: JSON.stringify({ email }),
+        });
+        okEl.hidden = false;
+        okEl.textContent =
+          res.message || 'If an active staff account matches that email, a password reset link and code has been sent.';
+      } catch (err) {
+        errEl.hidden = false;
+        errEl.textContent = err.message;
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Send Reset Link';
+      }
+    });
+
+    document.getElementById('reset-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById('auth-error');
+      const okEl = document.getElementById('auth-success');
+      const submitBtn = document.getElementById('reset-submit');
+      errEl.hidden = true;
+      okEl.hidden = true;
+
+      const token = document.getElementById('reset-token').value.trim();
+      const newPassword = document.getElementById('reset-password').value;
+      const confirmPassword = document.getElementById('reset-password-confirm').value;
+
+      if (newPassword !== confirmPassword) {
+        errEl.hidden = false;
+        errEl.textContent = 'Passwords do not match. Please check and try again.';
+        return;
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Updating…';
+      try {
+        const res = await api('/api/admin/auth/reset-password', {
+          method: 'POST',
+          body: JSON.stringify({ token, newPassword }),
+        });
+        document.getElementById('reset-form').reset();
+        setAuthView('login');
+        okEl.hidden = false;
+        okEl.textContent = res.message || 'Password updated. You can now sign in.';
+      } catch (err) {
+        errEl.hidden = false;
+        errEl.textContent = err.message;
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Update Password';
       }
     });
 
@@ -1175,6 +1311,107 @@
         } finally {
           submitBtn.disabled = false;
           submitBtn.textContent = 'Create Staff Account';
+        }
+      });
+    }
+
+    // Staff row actions (Reset Password / Enable / Disable)
+    const staffTbody = document.getElementById('staff-tbody');
+    const staffResetBackdrop = document.getElementById('staff-reset-backdrop');
+    const staffResetForm = document.getElementById('staff-reset-form');
+    const staffResetErr = document.getElementById('staff-reset-err');
+
+    function closeStaffResetModal() {
+      resettingStaffUser = null;
+      if (staffResetBackdrop) staffResetBackdrop.hidden = true;
+      if (staffResetForm) staffResetForm.reset();
+      if (staffResetErr) staffResetErr.hidden = true;
+    }
+
+    if (staffTbody) {
+      staffTbody.addEventListener('click', async (e) => {
+        const resetBtn = e.target.closest('[data-staff-reset]');
+        if (resetBtn) {
+          const targetId = resetBtn.getAttribute('data-staff-reset');
+          const target = staffList.find((u) => u.id === targetId);
+          if (!target) return;
+          resettingStaffUser = target;
+          document.getElementById('staff-reset-target').textContent = `Setting new password for ${target.name} (${target.email}). All active sessions for this user will be signed out.`;
+          staffResetErr.hidden = true;
+          staffResetForm.reset();
+          staffResetBackdrop.hidden = false;
+          document.getElementById('staff-reset-password').focus();
+          return;
+        }
+
+        const toggleBtn = e.target.closest('[data-staff-toggle]');
+        if (toggleBtn) {
+          const targetId = toggleBtn.getAttribute('data-staff-toggle');
+          const nextActive = toggleBtn.getAttribute('data-next-active') === '1';
+          const target = staffList.find((u) => u.id === targetId);
+          if (!target) return;
+          const actionLabel = nextActive ? 'enable' : 'disable';
+          if (!window.confirm(`Are you sure you want to ${actionLabel} ${target.name} (${target.email})?`)) {
+            return;
+          }
+          const msgEl = document.getElementById('staff-msg');
+          msgEl.hidden = true;
+          toggleBtn.disabled = true;
+          try {
+            await api(`/api/admin/staff/${encodeURIComponent(targetId)}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ isActive: nextActive }),
+            });
+            msgEl.hidden = false;
+            msgEl.className = 'msg-banner';
+            msgEl.textContent = `Staff account ${nextActive ? 'enabled' : 'disabled'} (${target.email}).`;
+            await loadStaff();
+          } catch (err) {
+            msgEl.hidden = false;
+            msgEl.className = 'msg-banner msg-banner--err';
+            msgEl.textContent = err.message;
+          } finally {
+            toggleBtn.disabled = false;
+          }
+        }
+      });
+    }
+
+    document.getElementById('staff-reset-close')?.addEventListener('click', closeStaffResetModal);
+    document.getElementById('staff-reset-cancel')?.addEventListener('click', closeStaffResetModal);
+    staffResetBackdrop?.addEventListener('click', (e) => {
+      if (e.target === staffResetBackdrop) closeStaffResetModal();
+    });
+
+    if (staffResetForm) {
+      staffResetForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!resettingStaffUser) return;
+        const submitBtn = document.getElementById('staff-reset-submit');
+        const msgEl = document.getElementById('staff-msg');
+        staffResetErr.hidden = true;
+        msgEl.hidden = true;
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Updating…';
+
+        try {
+          const target = resettingStaffUser;
+          const newPassword = document.getElementById('staff-reset-password').value;
+          await api(`/api/admin/staff/${encodeURIComponent(target.id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ newPassword }),
+          });
+          closeStaffResetModal();
+          msgEl.hidden = false;
+          msgEl.className = 'msg-banner';
+          msgEl.textContent = `Password updated for ${target.email}.`;
+          await loadStaff();
+        } catch (err) {
+          staffResetErr.hidden = false;
+          staffResetErr.textContent = err.message;
+        } finally {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Update Password';
         }
       });
     }

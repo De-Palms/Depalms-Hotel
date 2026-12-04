@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/frontdesk/admin.css?v=3">
+  <link rel="stylesheet" href="/frontdesk/admin.css?v=4">
   <title>Front Desk | De Palms Hotel</title>
 </head>
 
@@ -24,6 +24,7 @@
       <h1 class="auth-title" id="auth-title">Staff Sign In</h1>
       <p class="auth-sub" id="auth-sub">Sign in to manage reservations, payments, and room rates.</p>
       <div class="msg-banner msg-banner--err" id="auth-error" hidden></div>
+      <div class="msg-banner" id="auth-success" hidden></div>
 
       <form id="auth-form">
         <div class="field" id="auth-name-field" hidden>
@@ -45,6 +46,52 @@
           </div>
         </div>
         <button class="btn" style="width:100%;" type="submit" id="auth-submit">Sign In</button>
+        <div class="auth-links" id="auth-forgot-row">
+          <button type="button" class="link-btn" id="btn-show-forgot">Forgot password?</button>
+        </div>
+      </form>
+
+      <form id="forgot-form" hidden>
+        <div class="field">
+          <label for="forgot-email">Registered Staff Email</label>
+          <input class="input" id="forgot-email" type="email" required placeholder="frontdesk@depalmshotel.com">
+        </div>
+        <button class="btn" style="width:100%;" type="submit" id="forgot-submit">Send Reset Link</button>
+        <div class="auth-links">
+          <button type="button" class="link-btn" id="btn-show-reset">Have a reset code? Enter it</button>
+          <button type="button" class="link-btn" id="btn-back-login-1">Back to Sign In</button>
+        </div>
+      </form>
+
+      <form id="reset-form" hidden>
+        <div class="field">
+          <label for="reset-token">Reset Code</label>
+          <input class="input mono" id="reset-token" type="text" required autocomplete="off" placeholder="Paste code from email">
+        </div>
+        <div class="field">
+          <label for="reset-password">New Password (8+ chars)</label>
+          <div class="password-wrap">
+            <input class="input" id="reset-password" type="password" required minlength="8" placeholder="••••••••">
+            <button type="button" class="password-toggle" data-toggle-password="reset-password" aria-label="Show password" aria-pressed="false">
+              <svg class="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              <svg class="icon-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="reset-password-confirm">Confirm New Password</label>
+          <div class="password-wrap">
+            <input class="input" id="reset-password-confirm" type="password" required minlength="8" placeholder="••••••••">
+            <button type="button" class="password-toggle" data-toggle-password="reset-password-confirm" aria-label="Show password" aria-pressed="false">
+              <svg class="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              <svg class="icon-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+            </button>
+          </div>
+        </div>
+        <button class="btn" style="width:100%;" type="submit" id="reset-submit">Update Password</button>
+        <div class="auth-links">
+          <button type="button" class="link-btn" id="btn-back-login-2">Back to Sign In</button>
+        </div>
       </form>
     </div>
   </section>
@@ -194,10 +241,11 @@
                   <th>Role</th>
                   <th>Status</th>
                   <th>Created</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody id="staff-tbody">
-                <tr><td colspan="5" style="padding:20px;text-align:center;color:var(--muted);">Loading staff…</td></tr>
+                <tr><td colspan="6" style="padding:20px;text-align:center;color:var(--muted);">Loading staff…</td></tr>
               </tbody>
             </table>
           </div>
@@ -305,7 +353,37 @@
     </aside>
   </div>
 
-  <script src="/frontdesk/app.js?v=6"></script>
+  <!-- Admin Modal: Reset Staff Password -->
+  <div class="modal-backdrop" id="staff-reset-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="staff-reset-title">
+      <div class="drawer-head">
+        <h2 id="staff-reset-title">Reset Staff Password</h2>
+        <button type="button" class="btn btn--top" id="staff-reset-close">Close</button>
+      </div>
+      <div class="modal-body">
+        <div class="msg-banner msg-banner--err" id="staff-reset-err" hidden></div>
+        <p style="margin:0 0 12px;font-size:0.86rem;color:var(--muted);" id="staff-reset-target">Setting new password</p>
+        <form id="staff-reset-form">
+          <div class="field">
+            <label for="staff-reset-password">New Password (8+ chars) *</label>
+            <div class="password-wrap">
+              <input class="input" id="staff-reset-password" type="password" required minlength="8" placeholder="••••••••">
+              <button type="button" class="password-toggle" data-toggle-password="staff-reset-password" aria-label="Show password" aria-pressed="false">
+                <svg class="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                <svg class="icon-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn--outline btn--sm" id="staff-reset-cancel">Cancel</button>
+            <button type="submit" class="btn btn--sm" id="staff-reset-submit">Update Password</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script src="/frontdesk/app.js?v=7"></script>
 </body>
 
 </html>

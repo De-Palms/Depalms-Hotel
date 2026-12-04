@@ -23,7 +23,7 @@ import {
   getReservationByReference,
   modifyReservation,
 } from '../services/reservations.js';
-import { sendReservationEmail } from '../services/email.js';
+import { sendReservationEmail, sendStaffPasswordResetEmail } from '../services/email.js';
 
 const ADMIN_COOKIE_NAME = 'dp_admin_session';
 const ADMIN_SESSION_HOURS = 12;
@@ -198,6 +198,120 @@ export async function handleAdminRoute(request, env, pathname) {
     );
   }
 
+  if (pathname === '/api/admin/auth/forgot-password' && request.method === 'POST') {
+    const body = await readJsonBody(request);
+    if (!body) return errorJson('Invalid JSON payload.', 400);
+
+    const email = sanitizeText(body.email, 160).toLowerCase();
+    if (!isValidEmail(email)) {
+      return errorJson('Valid email address is required.', 400);
+    }
+
+    const genericMsg =
+      'If an active staff account matches that email, a password reset link and code has been sent.';
+
+    const userRow = await db
+      .prepare('SELECT id, email, name, is_active FROM dpb_staff_users WHERE email = ?')
+      .bind(email)
+      .first();
+
+    if (userRow && Number(userRow.is_active) === 1) {
+      const rawToken = randomTokenHex(24);
+      const tokenHash = await sha256Hex(rawToken);
+      const resetId = generateId('pwreset');
+      const auditId = generateId('aud');
+
+      await db.batch([
+        db
+          .prepare('DELETE FROM dpb_staff_password_resets WHERE staff_user_id = ? AND used_at IS NULL')
+          .bind(userRow.id),
+        db
+          .prepare(
+            `INSERT INTO dpb_staff_password_resets (id, staff_user_id, token_hash, expires_at)
+             VALUES (?, ?, ?, datetime('now', '+15 minutes'))`
+          )
+          .bind(resetId, userRow.id, tokenHash),
+        db
+          .prepare(
+            `INSERT INTO dpb_audit_logs (id, actor_type, actor_id, action, entity_type, entity_id, reason)
+             VALUES (?, 'staff', ?, 'STAFF_PASSWORD_RESET_REQUESTED', 'staff_user', ?, ?)`
+          )
+          .bind(auditId, userRow.id, userRow.id, 'Self-service password reset requested'),
+      ]);
+
+      const origin = new URL(request.url).origin;
+      const resetUrl = `${origin}/frontdesk/?reset=${encodeURIComponent(rawToken)}`;
+      try {
+        await sendStaffPasswordResetEmail(env, {
+          email: userRow.email,
+          name: userRow.name,
+          resetUrl,
+          resetToken: rawToken,
+        });
+      } catch (err) {
+        console.error('[Staff Forgot Password Email]', err.message);
+      }
+    }
+
+    return json({ ok: true, message: genericMsg });
+  }
+
+  if (pathname === '/api/admin/auth/reset-password' && request.method === 'POST') {
+    const body = await readJsonBody(request);
+    if (!body) return errorJson('Invalid JSON payload.', 400);
+
+    const token = sanitizeText(body.token, 200);
+    const newPassword = String(body.newPassword || '');
+    if (!token) {
+      return errorJson('Reset code or link token is required.', 400);
+    }
+    if (newPassword.length < 8) {
+      return errorJson('New password must be at least 8 characters.', 400);
+    }
+
+    const tokenHash = await sha256Hex(token);
+    const resetRow = await db
+      .prepare(
+        `SELECT r.id AS reset_id, r.staff_user_id, u.email, u.is_active
+         FROM dpb_staff_password_resets r
+         JOIN dpb_staff_users u ON u.id = r.staff_user_id
+         WHERE r.token_hash = ?
+           AND r.used_at IS NULL
+           AND r.expires_at > datetime('now')
+           AND u.is_active = 1`
+      )
+      .bind(tokenHash)
+      .first();
+
+    if (!resetRow) {
+      return errorJson('Reset link or code is invalid or has expired.', 400, 'INVALID_OR_EXPIRED_TOKEN');
+    }
+
+    const passwordHash = await hashPassword(newPassword);
+    await db.batch([
+      db
+        .prepare('UPDATE dpb_staff_users SET password_hash = ? WHERE id = ?')
+        .bind(passwordHash, resetRow.staff_user_id),
+      db
+        .prepare("UPDATE dpb_staff_password_resets SET used_at = datetime('now') WHERE id = ?")
+        .bind(resetRow.reset_id),
+      db
+        .prepare('DELETE FROM dpb_staff_sessions WHERE staff_user_id = ?')
+        .bind(resetRow.staff_user_id),
+      db
+        .prepare(
+          `INSERT INTO dpb_audit_logs (id, actor_type, actor_id, action, entity_type, entity_id, reason)
+           VALUES (?, 'staff', ?, 'STAFF_PASSWORD_RESET', 'staff_user', ?, ?)`
+        )
+        .bind(generateId('aud'), resetRow.staff_user_id, resetRow.staff_user_id, 'Password reset completed via email token'),
+    ]);
+
+    return json({
+      ok: true,
+      message: 'Password updated successfully. You can now sign in with your new password.',
+    });
+  }
+
   /* ─── Auth Guard for All Protected Admin Endpoints ──────── */
   const auth = await getAuthenticatedStaff(request, db);
   if (!auth) {
@@ -242,6 +356,106 @@ export async function handleAdminRoute(request, env, pathname) {
     } catch {
       return errorJson('A staff account with that email already exists.', 409);
     }
+  }
+
+  const staffMatch = pathname.match(/^\/api\/admin\/staff\/([A-Za-z0-9_-]+)$/);
+  if (staffMatch && request.method === 'PATCH') {
+    if (staff.role !== 'admin') return errorJson('Admin role required.', 403, 'FORBIDDEN');
+
+    const targetId = staffMatch[1];
+    const target = await db
+      .prepare('SELECT id, email, name, role, is_active FROM dpb_staff_users WHERE id = ?')
+      .bind(targetId)
+      .first();
+
+    if (!target) {
+      return errorJson('Staff account not found.', 404, 'NOT_FOUND');
+    }
+
+    const body = await readJsonBody(request);
+    if (!body) return errorJson('Invalid JSON payload.', 400);
+
+    const hasPassword = body.newPassword !== undefined && body.newPassword !== null && String(body.newPassword) !== '';
+    const hasIsActive = typeof body.isActive === 'boolean';
+
+    if (!hasPassword && !hasIsActive) {
+      return errorJson('No valid staff update fields provided.', 400);
+    }
+
+    const statements = [];
+    let nextIsActive = Boolean(target.is_active);
+    let clearSessions = false;
+
+    if (hasPassword) {
+      const newPassword = String(body.newPassword);
+      if (newPassword.length < 8) {
+        return errorJson('Password must be at least 8 characters.', 400);
+      }
+      const nextHash = await hashPassword(newPassword);
+      statements.push(
+        db
+          .prepare('UPDATE dpb_staff_users SET password_hash = ? WHERE id = ?')
+          .bind(nextHash, target.id)
+      );
+      clearSessions = true;
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO dpb_audit_logs (id, actor_type, actor_id, action, entity_type, entity_id, reason)
+             VALUES (?, 'staff', ?, 'STAFF_PASSWORD_RESET_BY_ADMIN', 'staff_user', ?, ?)`
+          )
+          .bind(generateId('aud'), staff.id, target.id, `${staff.name} reset password for ${target.email}`)
+      );
+    }
+
+    if (hasIsActive) {
+      if (target.id === staff.id && !body.isActive) {
+        return errorJson('You cannot disable your own active admin account.', 400, 'CANNOT_DISABLE_SELF');
+      }
+      nextIsActive = Boolean(body.isActive);
+      const nextActiveInt = nextIsActive ? 1 : 0;
+      statements.push(
+        db
+          .prepare('UPDATE dpb_staff_users SET is_active = ? WHERE id = ?')
+          .bind(nextActiveInt, target.id)
+      );
+      if (!nextIsActive) {
+        clearSessions = true;
+      }
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO dpb_audit_logs (id, actor_type, actor_id, action, entity_type, entity_id, reason, before_json, after_json)
+             VALUES (?, 'staff', ?, 'STAFF_STATUS_UPDATED', 'staff_user', ?, ?, ?, ?)`
+          )
+          .bind(
+            generateId('aud'),
+            staff.id,
+            target.id,
+            `${staff.name} ${nextIsActive ? 'enabled' : 'disabled'} ${target.email}`,
+            JSON.stringify({ isActive: Boolean(target.is_active) }),
+            JSON.stringify({ isActive: nextIsActive })
+          )
+      );
+    }
+
+    if (clearSessions) {
+      statements.push(
+        db.prepare('DELETE FROM dpb_staff_sessions WHERE staff_user_id = ?').bind(target.id)
+      );
+    }
+
+    await db.batch(statements);
+
+    return json({
+      staff: {
+        id: target.id,
+        email: target.email,
+        name: target.name,
+        role: target.role,
+        isActive: nextIsActive,
+      },
+    });
   }
 
   /* ─── 3. Dashboard Summary ──────────────────────────────── */
